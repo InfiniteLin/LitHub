@@ -217,12 +217,13 @@ const rowHTML = (p, ftOnly = new Set()) => {
         ${I(open ? "chevD" : "chevR", 14)}
       </button>
       <div class="row-main">
-        <h3 data-paper-title="${p.id}">${esc(p.title)}</h3>
+        <h3 data-paper-title="${p.id}">${TitleMath.html(p.title)}</h3>
         <p>${esc(p.authors)} · <i>${esc(p.venue)}</i> ${p.year} · ${esc(p.type)}</p>
         ${snip ? `<p class="row-snippet">${esc(snip).replace(/\[\[/g, "<mark>").replace(/\]\]/g, "</mark>")}</p>` : ""}
       </div>
       <div class="row-tags">${p.tags.map((t) => `<span class="tag-chip" data-action="tag" data-id="${esc(t)}">${esc(t)}</span>`).join("")}</div>
       <div class="row-status">${badge(p)}${ftOnly.has(p.id) ? '<span class="pill pill-accent">全文命中</span>' : ""}</div>
+      ${paperRatingHTML(p)}
       ${rowActs(p)}
       <button class="icon-btn sm row-go" data-action="open" data-id="${p.id}" title="打开文献" aria-label="打开文献">${I("right", 16)}</button>
     </article>
@@ -242,10 +243,11 @@ const gcardHTML = (p, ftOnly = new Set()) => {
       <button class="icon-btn sm danger" data-action="del-paper" data-id="${p.id}" title="删除">${I("trash", 15)}</button>
     </span>
     <div class="gcard-body">
-      <h3 data-paper-title="${p.id}">${esc(p.title)}</h3>
+      <h3 data-paper-title="${p.id}">${TitleMath.html(p.title)}</h3>
       <p class="gcard-meta">${esc(p.authors)}</p>
       ${snip ? `<p class="row-snippet">${esc(snip).replace(/\[\[/g, "<mark>").replace(/\]\]/g, "</mark>")}</p>` : ""}
     </div>
+    <div class="gcard-rating">${paperRatingHTML(p)}</div>
     <div class="gcard-foot"><span class="gcard-venue">${esc(p.venue)} ${p.year}</span>${badge(p)}${ftOnly.has(p.id) ? '<span class="pill pill-accent">全文命中</span>' : ""}</div>
   </article>`;
 };
@@ -265,7 +267,7 @@ function mergedList() {
       if (p) { extra.push(p); ftOnly.add(pid); }
     }
   }
-  return { list: [...base, ...extra], ftOnly };
+  return { list: sortPapers([...base, ...extra]), ftOnly };
 }
 
 const paperListHTML = (list, ftOnly = new Set()) => list.length
@@ -379,6 +381,104 @@ function renderSidebar() {
 }
 
 /* ---------------- 文献库 ---------------- */
+const paperRatingSaves = new Map();
+const ratingOf = p => Number(p.rating) || 0;
+
+function paperRatingHTML(p) {
+  const rating = ratingOf(p);
+  return `<span class="paper-rating" data-action="rate-paper" data-id="${p.id}" role="slider" tabindex="0"
+    aria-label="论文评分" aria-valuemin="0" aria-valuemax="5" aria-valuenow="${rating}"
+    aria-valuetext="${rating ? rating + ' 星' : '未评分'}" title="${rating ? rating + ' 星 · 再次点击清除' : '为论文评分'}">
+    ${Array.from({ length: 5 }, (_, i) => `<span class="rating-star" aria-hidden="true" style="--fill:${Math.max(0, Math.min(1, rating - i)) * 100}%"><span>${I("star", 17)}</span><span class="rating-fill">${I("star", 17)}</span></span>`).join("")}
+  </span>`;
+}
+
+function paintPaperRating(control, rating) {
+  control.querySelectorAll('.rating-star').forEach((star, i) => {
+    star.style.setProperty('--fill', `${Math.max(0, Math.min(1, rating - i)) * 100}%`);
+  });
+}
+
+function refreshPaperRating(id) {
+  const p = paperById(id);
+  if (!p) return;
+  document.querySelectorAll('.paper-rating').forEach(control => {
+    if (control.dataset.id !== id) return;
+    const rating = ratingOf(p);
+    paintPaperRating(control, rating);
+    control.setAttribute('aria-valuenow', rating);
+    control.setAttribute('aria-valuetext', rating ? `${rating} 星` : '未评分');
+    control.title = rating ? `${rating} 星 · 再次点击清除` : '为论文评分';
+  });
+}
+
+function pointerRating(control, clientX) {
+  const stars = [...control.querySelectorAll('.rating-star')];
+  const index = stars.findIndex(star => clientX < star.getBoundingClientRect().right);
+  if (index < 0) return 5;
+  const bounds = stars[index].getBoundingClientRect();
+  return index + (clientX < bounds.left + bounds.width / 2 ? 0.5 : 1);
+}
+
+async function setPaperRating(id, rating) {
+  const p = paperById(id);
+  if (!p) return;
+  const existing = paperRatingSaves.get(id);
+  const job = existing || { confirmed: ratingOf(p), pending: null };
+  job.pending = rating;
+  p.rating = rating;
+  refreshPaperRating(id);
+  if (existing) return;
+  paperRatingSaves.set(id, job);
+  while (job.pending !== null) {
+    const value = job.pending;
+    job.pending = null;
+    try {
+      const updated = p.live ? await LithubAPI.updatePaper(id, { rating: value }) : { rating: value };
+      job.confirmed = ratingOf(updated);
+    } catch (error) {
+      toast(esc(error.message || '保存评分失败'), 'err');
+    }
+    const current = paperById(id);
+    if (current) current.rating = job.pending ?? job.confirmed;
+    refreshPaperRating(id);
+  }
+  paperRatingSaves.delete(id);
+  if (state.route.view === 'library' && state.sort.startsWith('rating')) {
+    const focused = document.activeElement?.closest('.paper-rating')?.dataset.id;
+    const list = $('#list-area');
+    if (list) list.innerHTML = renderListArea();
+    if (focused) [...document.querySelectorAll('.paper-rating')].find(el => el.dataset.id === focused)?.focus({ preventScroll: true });
+  }
+}
+
+document.addEventListener('pointerdown', e => {
+  const control = e.target.closest('.paper-rating');
+  if (control) { e.preventDefault(); control.focus({ preventScroll: true }); }
+});
+document.addEventListener('keydown', e => {
+  const control = e.target.closest('.paper-rating');
+  if (!control || e.isComposing || e.ctrlKey || e.metaKey || e.altKey) return;
+  const rating = ratingOf(paperById(control.dataset.id) || {});
+  const next = { ArrowRight: Math.min(5, rating + 0.5), ArrowUp: Math.min(5, rating + 0.5),
+    ArrowLeft: Math.max(0, rating - 0.5), ArrowDown: Math.max(0, rating - 0.5), Home: 0, End: 5, Delete: 0, Backspace: 0 }[e.key];
+  if (next === undefined) return;
+  e.preventDefault();
+  void setPaperRating(control.dataset.id, next);
+});
+
+function sortPapers(list) {
+  if (state.sort === "year") list.sort((a, b) => b.year - a.year);
+  if (state.sort === "title") list.sort((a, b) => a.title.localeCompare(b.title));
+  if (state.sort === "added") list.sort((a, b) => b.added.localeCompare(a.added));
+  if (state.sort.startsWith('rating')) list.sort((a, b) => {
+    const ar = ratingOf(a), br = ratingOf(b);
+    return (ar === 0) - (br === 0) || (state.sort === 'rating-asc' ? ar - br : br - ar)
+      || b.added.localeCompare(a.added) || a.id.localeCompare(b.id);
+  });
+  return list;
+}
+
 function visiblePapers() {
   const f = state.filter;
   let list = [...state.db.papers];
@@ -390,10 +490,7 @@ function visiblePapers() {
     const q = f.search.trim().toLowerCase();
     list = list.filter((p) => (p.title + p.authors + p.venue + p.tags.join("")).toLowerCase().includes(q));
   }
-  if (state.sort === "year") list.sort((a, b) => b.year - a.year);
-  if (state.sort === "title") list.sort((a, b) => a.title.localeCompare(b.title));
-  if (state.sort === "added") list.sort((a, b) => b.added.localeCompare(a.added));
-  return list;
+  return sortPapers(list);
 }
 
 const currentTitle = () =>
@@ -428,7 +525,7 @@ function renderPaperDetails() {
     </header>
     <dl class="paper-details-meta">
       <dt>论文标题</dt>
-      <dd class="paper-details-title" data-paper-title="${p.id}">${esc(p.title)}</dd>
+      <dd class="paper-details-title" data-paper-title="${p.id}">${TitleMath.html(p.title)}</dd>
       <dt>作者</dt>
       <dd>${esc(p.authors || "未知作者")}</dd>
     </dl>
@@ -520,6 +617,8 @@ function renderLibrary() {
           <option value="added" ${state.sort === "added" ? "selected" : ""}>按添加时间</option>
           <option value="year" ${state.sort === "year" ? "selected" : ""}>按出版年份</option>
           <option value="title" ${state.sort === "title" ? "selected" : ""}>按标题</option>
+          <option value="rating-desc" ${state.sort === "rating-desc" ? "selected" : ""}>评分从高到低</option>
+          <option value="rating-asc" ${state.sort === "rating-asc" ? "selected" : ""}>评分从低到高</option>
         </select>
       </label>
       <div class="seg">
@@ -772,7 +871,7 @@ function webAiPaneHTML(p) {
     <section class="pane pane-webai" id="pane-webai">
       <div class="webai-pane-head">
         <span class="webai-pane-title">${I("external", 13)}<b>网页 AI</b></span>
-        <span class="webai-pane-url" id="webai-pane-url" title="当前论文：${esc(p.title)}">${esc(p.title)}</span>
+        <span class="webai-pane-url" id="webai-pane-url" title="当前论文：${esc(p.title)}">${TitleMath.html(p.title)}</span>
         <div class="webai-pane-copy">${feedBtns}</div>
         <div class="webai-pane-acts">
           ${navBtns}
@@ -810,7 +909,7 @@ function renderReader(id) {
     <header class="reader-bar">
       <button class="icon-btn" data-action="route" data-id="library" title="返回文献库">${I("arrowLeft", 18)}</button>
       <div class="reader-title">
-        <h1 data-paper-title="${p.id}">${esc(p.title)}</h1>
+        <h1 data-paper-title="${p.id}">${TitleMath.html(p.title)}</h1>
         <span>${esc(p.authors)} · ${esc(p.venue)} ${p.year}</span>
       </div>
       <button class="icon-btn sm" data-action="rename-paper" data-id="${p.id}" title="重命名文献">${I("pencil", 15)}</button>
@@ -1461,6 +1560,7 @@ async function importDroppedFiles(files) {
 }
 
 document.addEventListener("dragstart", (e) => {
+  if (e.target.closest?.('.paper-rating')) { e.preventDefault(); return; }
   const row = e.target.closest?.(".row, .gcard");
   if (row && state.route.view === "library") {
     e.dataTransfer.setData("text/paper", row.dataset.id);
@@ -1693,7 +1793,7 @@ function notePageHTML(p) {
           <button class="icon-btn" data-action="route" data-id="library" title="返回文献库">${I("arrowLeft", 18)}</button>
           <div class="note-page-doc">
             <div class="overline">NOTE · 笔记</div>
-            <h1 title="${esc(p?.title || "")}">${esc(p?.title || "笔记")}</h1>
+            <h1 title="${esc(p?.title || "")}">${TitleMath.html(p?.title || "笔记")}</h1>
             <p>${esc(p?.authors || "")}${p?.venue ? ` · <i>${esc(p.venue)}</i>` : ""} ${p?.year || ""}<span id="note-page-count"></span></p>
           </div>
         </div>
@@ -2605,7 +2705,7 @@ function renderTasks() {
     <article class="trow">
       <div class="t-status ${st.cls}">${st.text}</div>
       <div class="t-main">
-        <h3>${esc(t.name)}</h3>
+        <h3>${TitleMath.html(t.name)}</h3>
         <p>${esc(t.time)} · ${t.pages} 页 · 模型 ${esc(t.model)} · ${esc(t.note)}</p>
       </div>
       <div class="t-progress">${t.status === "running"
@@ -3059,7 +3159,7 @@ function renamePaperInline(id) {
   const finish = () => {
     done = true;
     heading.classList.remove("paper-title-editing");
-    heading.textContent = p.title;
+    heading.innerHTML = TitleMath.html(p.title);
     if (activePaperRename?.input === input) activePaperRename = null;
   };
   const save = async () => {
@@ -3078,7 +3178,7 @@ function renamePaperInline(id) {
       // Patch titles without rebuilding the view: blur must not swallow a navigation
       // click or tear down the current PDF/browser session.
       document.querySelectorAll(`[data-paper-title="${CSS.escape(id)}"]`).forEach(el => {
-        if (!el.querySelector("input")) el.textContent = p.title;
+        if (!el.querySelector("input")) el.innerHTML = TitleMath.html(p.title);
       });
       document.querySelectorAll(`.row[data-id="${CSS.escape(id)}"], .gcard[data-id="${CSS.escape(id)}"]`).forEach(el => {
         const initial = el.querySelector(".cover b");
@@ -3086,7 +3186,7 @@ function renamePaperInline(id) {
       });
       document.querySelectorAll(`#tab-strip .tab[data-id="${CSS.escape(id)}"]`).forEach(tab => {
         const label = tab.dataset.action === "open-note" ? noteTabLabel(id) : p.title;
-        tab.querySelector(".tab-title").textContent = label;
+        tab.querySelector(".tab-title").innerHTML = tab.dataset.action === "open-note" ? esc(label) : TitleMath.html(label);
         tab.title = label;
       });
       const row = document.querySelector(`[data-row-id="${CSS.escape(id)}"]`);
@@ -3384,7 +3484,7 @@ function renderTabStrip() {
       <div class="tab ${note ? "tab-note" : ""} ${active ? "active" : ""}"
            data-action="${note ? "open-note" : "open"}" data-id="${t.paperId}"
            data-tab-key="${tabKey(t)}" title="${esc(label)}">
-        ${I(ico, 13)}<span class="tab-title">${esc(label)}</span>
+        ${I(ico, 13)}<span class="tab-title">${note ? esc(label) : TitleMath.html(label)}</span>
         <button class="tab-close" data-action="close-tab" data-id="${tabKey(t)}" title="关闭标签页">${I("x", 12)}</button>
       </div>`;
     }).join("")}`;
@@ -3540,6 +3640,13 @@ document.addEventListener("click", (e) => {
     case "reset-filter": navLibrary({ smart: "all", cat: null, search: "", tag: null }); break;
     case "libview": state.libView = id; render(); break;
     case "select-paper": selectLibraryPaper(id); break;
+    case "rate-paper": {
+      const current = paperById(id);
+      if (!current) break;
+      const value = e.detail === 0 ? Math.min(5, ratingOf(current) + 0.5) : pointerRating(t, e.clientX);
+      void setPaperRating(id, value === ratingOf(current) ? 0 : value);
+      break;
+    }
     case "edit-paper-intro":
       paperIntroEditing.add(id);
       renderPaperDetails();
@@ -5637,6 +5744,7 @@ function mapLivePaper(p) {
     translationTaskId: p.translation_task_id,
     unread: false,
     fav: !!p.fav,
+    rating: ratingOf(p),
     cover: coverIndex(p.id),
     added: (p.added || "").slice(0, 10) || "2026-10-04",
     abstract: p.abstract || "",

@@ -6,6 +6,10 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { spawn } from 'node:child_process';
 const require = createRequire(import.meta.url);
+const { windowsRuntime } = require('../build/start-dev.cjs');
+const installedExecutable = require('electron');
+const executable = process.platform === 'win32' && !process.env.ELECTRON_OVERRIDE_DIST_PATH
+  ? windowsRuntime(installedExecutable) : installedExecutable;
 const directory = mkdtempSync(path.join(tmpdir(), 'lithub-instance-test-'));
 const entry = path.join(directory, 'main.cjs');
 writeFileSync(entry, `
@@ -29,7 +33,7 @@ const env = { ...process.env };
 delete env.ELECTRON_RUN_AS_NODE;
 const children = [];
 function start() {
-  const child = spawn(require('electron'), [entry], { env, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] });
+  const child = spawn(executable, [entry], { env, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] });
   children.push(child);
   return child;
 }

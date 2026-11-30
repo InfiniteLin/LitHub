@@ -20,7 +20,7 @@ from fastapi import FastAPI, File, Form, Header, HTTPException, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, Response
 from fastapi.staticfiles import StaticFiles
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 from pypdf import PdfReader
 from paper_title import clean_title, detect_title
 from paper_authors import detect_authors
@@ -38,7 +38,7 @@ try:
 except Exception:  # 非 Windows / 缺依赖时不影响其它接口
     browser_embed = None
 
-SERVICE_VERSION = "0.4.3"
+SERVICE_VERSION = "0.4.4"
 
 
 @contextlib.asynccontextmanager
@@ -299,6 +299,7 @@ class PaperUpdateBody(BaseModel):
     title: str | None = None
     abstract: str | None = None
     fav: bool | None = None
+    rating: float | None = Field(default=None, ge=0, le=5, multiple_of=0.5, allow_inf_nan=False)
     tags: list[str] | None = None
     cat: str | None = None
 

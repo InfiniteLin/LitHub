@@ -196,12 +196,12 @@ class Store:
     def list_papers(self):
         with _lock:
             items = sorted(self._db["papers"].values(), key=lambda p: p["added"], reverse=True)
-            return [dict(p) for p in items]
+            return [dict(p, rating=p.get("rating", 0)) for p in items]
 
     def get_paper(self, pid):
         with _lock:
             p = self._db["papers"].get(pid)
-            return dict(p) if p else None
+            return dict(p, rating=p.get("rating", 0)) if p else None
 
     def find_paper_by_hash(self, digest: str):
         with _lock:
@@ -226,6 +226,7 @@ class Store:
                 "cat": cat if cat else "local",
                 "tags": [],
                 "fav": False,
+                "rating": 0,
                 "translated": False,
                 "translated_file": None,
                 "pages": pages,

@@ -109,6 +109,129 @@ try {
   await send('Page.navigate', { url: `http://127.0.0.1:${port}/#/library` });
   await until('application ready', `typeof state !== 'undefined' && !!document.querySelector('#view')`);
   await evaluate(`
+    window.titleFixture=state.db.papers[0];
+    window.originalMathTitle=titleFixture.title;
+    window.mathTitle=String.raw\`$\\tau^2$-Bench: Evaluating Conversational Agents\`;
+    titleFixture.title=mathTitle;
+    renderLibrary();
+  `);
+  await until('LaTeX paper title renders in the library', `!!document.querySelector('#list-area .title-math .katex')`);
+  await evaluate(`document.querySelector('#list-area [data-action="select-paper"][data-id="'+titleFixture.id+'"]').click()`);
+  await until('paper details render the same formula', `!!document.querySelector('.paper-details-title .katex')`);
+  await evaluate(`document.querySelector('[data-action="libview"][data-id="grid"]').click()`);
+  await until('grid title renders the same formula', `!!document.querySelector('.gcard h3 .katex')`);
+  await evaluate(`
+    const samples=document.createElement('div');
+    samples.id='title-math-samples';
+    samples.innerHTML=TitleMath.html(String.raw\`$\\frac{$ <img src=x onerror=alert(1)> $\\alpha_i$ \\(E=mc^2\\) $$x^2$$ \\[y_1\\] & literal text\`);
+    document.body.append(samples);
+  `);
+  await until('valid formulas render after invalid LaTeX and HTML stays literal', `document.querySelectorAll('#title-math-samples .katex').length===4
+    && !document.querySelector('#title-math-samples img')
+    && document.querySelector('#title-math-samples').textContent.includes('<img src=x onerror=alert(1)>')
+    && document.querySelector('#title-math-samples .title-math').textContent.includes('frac{')`);
+  await evaluate(`
+    document.querySelector('#title-math-samples').remove();
+    titleFixture.title=originalMathTitle;
+    state.libView='list';state.selectedPaper=null;render();
+  `);
+  await evaluate(`
+    window.ratingOriginal={papers:state.db.papers, api:LithubAPI.updatePaper, live:LithubAPI.live};
+    window.ratingPapers=state.db.papers.slice(0,3).map((p,i)=>({...p,id:'rating-'+i,
+      title:['Rating paper A','Rating paper B','Full text only'][i],rating:[4.5,2,0][i],live:true}));
+    state.db.papers=ratingPapers;state.selectedPaper=null;
+    window.ratingWrites=[];
+    LithubAPI.updatePaper=async(id,fields)=>{ratingWrites.push([id,fields.rating]);return {rating:fields.rating};};
+    renderLibrary();
+    window.ratingControl=()=>document.querySelector('.paper-rating[data-id="rating-0"]');
+  `);
+  for (const rating of [0.5,1,1.5,2,2.5,3,3.5,4,4.5,5]) {
+    const point = await evaluate(`(()=>{
+      const r=ratingControl().querySelectorAll('.rating-star')[${Math.ceil(rating) - 1}].getBoundingClientRect();
+      return {x:r.left+r.width*${rating % 1 ? 0.25 : 0.75},y:r.top+r.height/2};
+    })()`);
+    await send('Input.dispatchMouseEvent', {type:'mouseMoved',...point});
+    await send('Input.dispatchMouseEvent', {type:'mousePressed',button:'left',clickCount:1,...point});
+    await send('Input.dispatchMouseEvent', {type:'mouseReleased',button:'left',clickCount:1,...point});
+    await until(`pointer selects ${rating} stars`, `!paperRatingSaves.size && ratingPapers[0].rating===${rating}
+      && ratingControl().getAttribute('aria-valuenow')==='${rating}'`);
+  }
+  await check('rating clicks preserve library selection and open no popup',
+    `state.route.view==='library' && !state.selectedPaper && !document.querySelector('#paper-details')
+      && !document.querySelector('.modal') && ratingWrites.length===10`);
+  await evaluate(`ratingControl().focus();ratingControl().dispatchEvent(new KeyboardEvent('keydown',{key:'ArrowLeft',bubbles:true}));`);
+  await until('keyboard adjusts by half a star', `ratingPapers[0].rating===4.5 && !paperRatingSaves.size`);
+  await check('half star uses exactly half the last star fill',
+    `ratingControl().querySelectorAll('.rating-star')[4].style.getPropertyValue('--fill')==='50%'`);
+  await evaluate(`window.ratingHoverWrites=ratingWrites.length;`);
+  for (const index of [0,2,4]) {
+    const point=await evaluate(`(()=>{const r=ratingControl().querySelectorAll('.rating-star')[${index}].getBoundingClientRect();return {x:r.left+r.width*.25,y:r.top+r.height/2};})()`);
+    await send('Input.dispatchMouseEvent',{type:'mouseMoved',...point});
+    await check('hover preserves saved half stars without a write at star '+(index+1),
+      `ratingPapers[0].rating===4.5 && ratingControl().getAttribute('aria-valuenow')==='4.5'
+        && [...ratingControl().querySelectorAll('.rating-star')].map(el=>el.style.getPropertyValue('--fill')).join(',')==='100%,100%,100%,100%,50%'
+        && ratingWrites.length===ratingHoverWrites`);
+  }
+  await evaluate(`ratingControl().dispatchEvent(new KeyboardEvent('keydown',{key:'Delete',bubbles:true}));`);
+  await until('keyboard clears a rating', `ratingPapers[0].rating===0 && !paperRatingSaves.size`);
+  const repeatPoint=await evaluate(`(()=>{const r=ratingControl().querySelectorAll('.rating-star')[2].getBoundingClientRect();return {x:r.left+r.width*.25,y:r.top+r.height/2};})()`);
+  for (const expected of [2.5,0]) {
+    await send('Input.dispatchMouseEvent',{type:'mousePressed',button:'left',clickCount:1,...repeatPoint});
+    await send('Input.dispatchMouseEvent',{type:'mouseReleased',button:'left',clickCount:1,...repeatPoint});
+    await until(`repeated pointer click sets or clears ${expected}`,`ratingPapers[0].rating===${expected} && !paperRatingSaves.size`);
+  }
+  await evaluate(`
+    window.ratingRelease=null;window.ratingCalls=0;
+    LithubAPI.updatePaper=async(id,fields)=>{ratingCalls++;if(ratingCalls===1)await new Promise(r=>ratingRelease=r);return fields;};
+    setPaperRating('rating-0',1);setPaperRating('rating-0',3.5);setPaperRating('rating-0',5);
+  `);
+  await check('rapid changes keep the latest score while serializing writes', `ratingCalls===1 && ratingPapers[0].rating===5`);
+  await evaluate(`ratingRelease()`);
+  await until('latest rapid score is saved after the first write', `ratingCalls===2 && !paperRatingSaves.size && ratingPapers[0].rating===5`);
+  await evaluate(`LithubAPI.updatePaper=async()=>{throw Error('Rating save test');};setPaperRating('rating-0',2.5)`);
+  await until('failed writes restore the last saved score', `!paperRatingSaves.size && ratingPapers[0].rating===5 && ratingControl().getAttribute('aria-valuenow')==='5'`);
+  await evaluate(`
+    LithubAPI.updatePaper=ratingOriginal.api;
+    window.changeRatingSort=value=>{const select=document.querySelector('#sort-sel');select.value=value;select.dispatchEvent(new Event('change',{bubbles:true}));};
+    changeRatingSort('rating-desc');
+  `);
+  await check('descending rating sort places unrated papers last',
+    `JSON.stringify([...document.querySelectorAll('.row')].map(el=>el.dataset.id))==='["rating-0","rating-1","rating-2"]'`);
+  await evaluate(`changeRatingSort('rating-asc')`);
+  await check('ascending rating sort also places unrated papers last',
+    `JSON.stringify([...document.querySelectorAll('.row')].map(el=>el.dataset.id))==='["rating-1","rating-0","rating-2"]'`);
+  await evaluate(`LithubAPI.updatePaper=async(id,fields)=>fields;setPaperRating('rating-0',1);`);
+  await until('changing a score immediately updates rating order',`!paperRatingSaves.size && document.querySelector('.row').dataset.id==='rating-0'`);
+  await evaluate(`setPaperRating('rating-0',5)`);
+  await until('a second score change restores sorted order',`!paperRatingSaves.size && document.querySelector('.row').dataset.id==='rating-1'`);
+  await check('API paper mapping preserves ratings and defaults older records',`mapLivePaper({id:'test',added:'2026-01-01',rating:3.5}).rating===3.5 && mapLivePaper({id:'test',added:'2026-01-01'}).rating===0`);
+  await evaluate(`state.filter.search='Rating paper';state.fulltext={q:'Rating paper',map:{'rating-2':'Full text hit'}};LithubAPI.live=true;renderLibrary();`);
+  await check('full text search results obey the rating sort',
+    `JSON.stringify(mergedList().list.map(p=>p.id))==='["rating-1","rating-0","rating-2"]'`);
+  await evaluate(`state.filter.search='';state.fulltext={q:'',map:{}};LithubAPI.live=false;
+    state.libView='grid';renderLibrary();`);
+  await check('grid view has the same half-star controls',
+    `document.querySelectorAll('.gcard .paper-rating').length===3 && ratingControl().getAttribute('aria-valuenow')==='5'`);
+  const gridHover=await evaluate(`(()=>{const r=ratingControl().querySelector('.rating-star').getBoundingClientRect();return {x:r.left+r.width*.25,y:r.top+r.height/2};})()`);
+  await send('Input.dispatchMouseEvent',{type:'mouseMoved',...gridHover});
+  await check('grid hover preserves the saved star fill',
+    `[...ratingControl().querySelectorAll('.rating-star')].every(el=>el.style.getPropertyValue('--fill')==='100%') && ratingPapers[0].rating===5`);
+  await evaluate(`state.libView='list';renderLibrary();selectLibraryPaper('rating-0');`);
+  await send('Emulation.setDeviceMetricsOverride', { width: 1100, height: 800, deviceScaleFactor: 1, mobile: false });
+  await check('rating remains compact inside a narrowed library', `(()=>{
+    const control=ratingControl().getBoundingClientRect(),row=ratingControl().closest('.row').getBoundingClientRect();
+    return control.width<110 && control.height<=28 && control.right<=row.right && control.left>=row.left
+      && document.querySelector('#view').scrollWidth<=document.querySelector('#view').clientWidth;
+  })()`);
+  await evaluate(`state.selectedPaper=null;state.sort='rating-desc';document.querySelectorAll('.toast').forEach(el=>el.remove());renderLibrary();`);
+  await send('Emulation.setDeviceMetricsOverride', { width: 1500, height: 1000, deviceScaleFactor: 1, mobile: false });
+  await send('Input.dispatchMouseEvent',{type:'mouseMoved',x:600,y:100});
+  const ratingScreenshot=await send('Page.captureScreenshot',{format:'png'});
+  mkdirSync('tmp',{recursive:true});
+  writeFileSync('tmp/paper-rating-preview.png',Buffer.from(ratingScreenshot.result.data,'base64'));
+  await evaluate(`state.db.papers=ratingOriginal.papers;LithubAPI.updatePaper=ratingOriginal.api;
+    LithubAPI.live=ratingOriginal.live;state.sort='added';state.libView='list';state.selectedPaper=null;render();`);
+  await evaluate(`
     window.testPaper = state.db.papers[0];
     Object.assign(testPaper, { live: true, translated: true, fileUrl: '/fixture.pdf', zhUrl: '/fixture.pdf', compareUrl: '/wide.pdf' });
     window.libraryEntry = paper => document.querySelector('#list-area [data-id="' + paper.id + '"][data-action="select-paper"]');
@@ -316,6 +439,18 @@ try {
   await check('IME Enter does not submit an unfinished title', `!!document.querySelector('.paper-title-input') && testPaper.title==='Updated Paper Title'`);
   await evaluate(`document.querySelector('.paper-title-input').value='  '; document.querySelector('.paper-title-input').blur();`);
   await check('empty blur restores original title', `!document.querySelector('.paper-title-input') && testPaper.title==='Updated Paper Title'`);
+  await evaluate(`
+    renamePaperInline(testPaper.id);
+    document.querySelector('.paper-title-input').value=mathTitle;
+    document.querySelector('.paper-title-input').blur();
+  `);
+  await until('renaming a reader title renders formulas in the heading and tab',
+    `testPaper.title===mathTitle && !!document.querySelector('.reader-title h1 .katex')
+    && !!document.querySelector('.tab.active .title-math .katex')`);
+  await evaluate(`renamePaperInline(testPaper.id)`);
+  await check('title editing retains the original LaTeX source', `document.querySelector('.paper-title-input').value===mathTitle`);
+  await evaluate(`document.querySelector('.paper-title-input').value='Updated Paper Title';document.querySelector('.paper-title-input').blur()`);
+  await until('renaming back removes the formula without replacing the PDF', `testPaper.title==='Updated Paper Title' && !document.querySelector('.reader-title h1 .katex') && pane()._pdf===renamePdf`);
   await evaluate(`LithubAPI.live=wasLive; LithubAPI.updatePaper=oldUpdate;`);
   await evaluate(`window.fullToolbarWidth=document.querySelector('.reader-bar').getBoundingClientRect().width; mountNotePanel(testPaper);`);
   await until('note panel and actual Markdown editor mount', `!!document.querySelector('#note-panel') && NoteEditor.isMounted()`);
