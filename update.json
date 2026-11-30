@@ -1,17 +1,17 @@
 {
   "schemaVersion": 1,
   "release": {
-    "tag_name": "v0.4.3",
-    "name": "文枢 LitHub v0.4.3",
+    "tag_name": "v0.4.4",
+    "name": "文枢 LitHub v0.4.4",
     "draft": false,
     "prerelease": false,
-    "body": "## 改进与修复\n\n- 简介默认以正文展示，支持原位编辑与随内容增高的编辑区域。\n- 批注查看浮层精简为正文与编辑、删除、关闭图标，减少遮挡。\n- 批注编辑区加宽并随内容增高，保存失败时保留编辑内容。\n- 翻译任务区分 API 连接与资源准备阶段，显示具体接口错误，为无响应的启动增加超时。\n- 修复本机开发模式 Electron 从项目目录启动即退出的问题。\n\n## 下载\n\n完整解压 Windows x64 ZIP 后运行 LitHub.exe。已有用户可在应用内更新。\n",
+    "body": "## 新增与改进\n\n- 文献条目新增小巧的五星评分，支持半星、清除评分，以及按评分升序或降序排列；未评分的论文放在最后。\n- 评分在列表和网格视图中同步并自动保存。鼠标悬停时保持当前评分，点击或键盘操作才会修改分数。\n- 论文标题支持渲染 LaTeX 数学公式，覆盖文献库、详情、阅读器、标签页和翻译任务；重命名时保留可编辑的公式源码。\n- 优化窄窗口和右侧详情栏打开时的评分布局。\n- 修复 Windows 开发版启动时 Electron 缓存目录不完整、同时启动等情况导致的 EPERM 错误。\n\n## 下载与使用\n\n下载 **LitHub-0.4.4-win-x64.zip**，完整解压后运行 **LitHub.exe**。已有用户也可在应用内更新。\n\n附件包含 ZIP、SHA256SUMS.txt 和 update.json。\n",
     "assets": [
       {
-        "name": "LitHub-0.4.3-win-x64.zip",
-        "size": 388973575,
+        "name": "LitHub-0.4.4-win-x64.zip",
+        "size": 388976241,
         "state": "uploaded",
-        "digest": "sha256:ce878128c9c3063a0362215a5a534055bd901eb3bc9d094f97861aaeaf4bb098"
+        "digest": "sha256:baa6c21bee552b176f2f0a3e9303c3712f6b9adc55aa65f1055a468ba1388731"
       }
     ]
   }
