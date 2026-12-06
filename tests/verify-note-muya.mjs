@@ -81,6 +81,42 @@ try {
     assert.equal(await evaluate(`NoteEditor.getValue()`),before,'copying does not edit the note');
   }
   console.log('PASS Ctrl and Ctrl+C preserve multi-block selections in lists and tables');
+  const tableMarkdown='| 对象 | 签名 |\n| --- | --- |\n| 组件 | `<name, #inputs>` |\n| 源代码中的类 | `<class_name, #constructor_parameters>` |';
+  const tableHTML='<table><thead><tr><th>对象</th><th>签名</th></tr></thead><tbody><tr><td>组件</td><td><code>&lt;name, #inputs&gt;</code></td></tr><tr><td>源代码中的类</td><td><code>&lt;class_name, #constructor_parameters&gt;</code></td></tr></tbody></table>';
+  for(const html of ['',tableHTML]){
+    await evaluate(`NoteEditor.setValue('');NoteEditor.focus();window.tablePaste=new DataTransfer();tablePaste.setData('text/plain',${JSON.stringify(tableMarkdown)});${html?`tablePaste.setData('text/html',${JSON.stringify(html)});`:''}
+      ed.querySelector('.note-muya-host').dispatchEvent(new ClipboardEvent('paste',{clipboardData:tablePaste,bubbles:true,cancelable:true}));`);
+    await until((html?'web HTML':'plain Markdown')+' table paste creates editable table cells',
+      `ed.querySelectorAll('.note-muya-host table').length===1 && ed.querySelectorAll('.note-muya-host table tr').length===3 && ed.querySelectorAll('.note-muya-host table tr')[0].querySelectorAll('td,th').length===2`);
+    const saved=await evaluate(`NoteEditor.getValue()`);
+    assert.ok(saved.includes('对象') && saved.includes('源代码中的类'));
+    assert.ok(saved.includes('`<name, #inputs>`') && saved.includes('`<class_name, #constructor_parameters>`'),'table cells retain code and angle brackets');
+    if(html){
+      const tableShot=await send('Page.captureScreenshot',{format:'png'});
+      mkdirSync(path.resolve('tests/.shots'),{recursive:true});writeFileSync(path.resolve('tests/.shots/note-table.png'),Buffer.from(tableShot.result.data,'base64'));
+    }
+    await historyKey('z');
+    await until('table paste can be undone',`!ed.querySelector('.note-muya-host table') && !NoteEditor.getValue().includes('签名')`);
+    await historyKey('y');
+    await until('table paste can be redone',`ed.querySelectorAll('.note-muya-host table tr').length===3`);
+    await evaluate(`NoteEditor.setMode('read')`);
+    assert.equal(await evaluate(`ed.querySelectorAll('.note-md-preview table').length`),1,'pasted table renders in read mode');
+    await evaluate(`NoteEditor.setMode('live');NoteEditor.setValue(${JSON.stringify(saved)})`);
+    await until('table survives Markdown reload',`ed.querySelectorAll('.note-muya-host table tr').length===3`);
+  }
+  for(const {initial,text,tableCount} of [
+    {initial:'',text:'|   |\n| - |',tableCount:1},
+    {initial:'',text:'line one\nline two',tableCount:0},
+    {initial:'```text\nliteral\n```',text:tableMarkdown,tableCount:0},
+    {initial:'',text:'```markdown\n'+tableMarkdown+'\n```',tableCount:0},
+  ]){
+    await evaluate(`NoteEditor.setValue(${JSON.stringify(initial)});NoteEditor.focusEnd();window.tablePaste=new DataTransfer();tablePaste.setData('text/plain',${JSON.stringify(text)});
+      ed.querySelector('.note-muya-host').dispatchEvent(new ClipboardEvent('paste',{clipboardData:tablePaste,bubbles:true,cancelable:true}));`);
+    await until('minimal table, soft breaks and literal code use the intended paste structure',
+      `ed.querySelectorAll('.note-muya-host table').length===${tableCount} && (${tableCount}===1 || NoteEditor.getValue().includes(${JSON.stringify(text.split('\n')[0])}))`);
+  }
+  // Start the next fixture with a fresh editor, as switching notes does.
+  await evaluate(`NoteEditor.mount(ed,{value:'',onChange:()=>changes++})`);
   const pastedMath=String.raw`FLARE 首先建立初始种子集合。
 
 \\[ R_i=(I_i,C_i,S_i) \\]

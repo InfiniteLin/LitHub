@@ -13,7 +13,12 @@ const muyaPatches={name:'lithub-muya-patches',setup(builder){
   const clipboardKey='let { key: n, metaKey: r } = e, { isSelectionInSameBlock: i }';
   const guard='if (e.key === "Control" || (e.ctrlKey && !e.getModifierState("AltGraph") && e.key !== "Backspace" && e.key !== "Delete")) return;';
   if(source.split(clipboardKey).length!==2)throw Error('Muya clipboard handler changed; review the Ctrl shortcut fix');
-  return {contents:source.replace(original,replacement).replace(clipboardKey,guard+'\n\t\t\t'+clipboardKey),loader:'js'};
+  // A standalone copied table has row breaks but no blank line. Use Muya's
+  // block parser to recognize it, keeping plain soft breaks and code literal.
+  const pasteBlocks=String.raw`if (/\n\n/.test(e) && u.blockName !== "codeblock.content") {`;
+  const tableBlocks=String.raw`if (u.blockName !== "codeblock.content" && (/\n\n/.test(e) || (/\n/.test(e) && new zv({footnote:r,math:a,isGitlabCompatibilityEnabled:i,trimUnnecessaryCodeBlockEmptyLines:o,frontMatter:s}).generate(e).some(block => block.name === "table")))) {`;
+  if(source.split(pasteBlocks).length!==2)throw Error('Muya paste parser changed; review the standalone table fix');
+  return {contents:source.replace(original,replacement).replace(clipboardKey,guard+'\n\t\t\t'+clipboardKey).replace(pasteBlocks,tableBlocks),loader:'js'};
  });
 }};
 (async()=>{
