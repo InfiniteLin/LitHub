@@ -39,6 +39,17 @@ try {
   await until('settings tabs available',`!!document.querySelector('[data-action="set-tab"][data-id="translate"]')`);
   await evaluate(`document.querySelector('[data-action="set-tab"][data-id="translate"]').click()`);
   await until('plugin version loaded from backend',`!!document.querySelector('[data-plugin="check"]')`);
+  assert.equal(await evaluate(`document.querySelector('#set-body-only').checked`), true);
+  for (const enabled of [false, true]) {
+    await evaluate(`document.querySelector('#set-body-only').click();
+      document.querySelector('[data-action="engine"][data-id="openai"]').click();
+      document.querySelector('[data-action="engine"][data-id="bing"]').click();`);
+    assert.equal(await evaluate(`document.querySelector('#set-body-only').checked`), enabled);
+    await evaluate(`document.querySelector('#set-body-only').closest('.set-card').querySelector('[data-action="save-settings"]').click()`);
+    await until('saved body-only switch ' + enabled, `!settingsSaving && document.querySelector('#set-body-only')?.checked === ${enabled}`);
+    assert.equal((await (await fetch(base+'/api/settings')).json()).body_only, enabled);
+  }
+  await until('plugin card ready after save',`!!document.querySelector('[data-plugin="check"]')`);
   assert.ok(await evaluate(`document.querySelector('#translation-plugin h3').textContent==='pdf2zh-next'`));
   const bundled = await (await fetch(base+'/api/settings/translation-plugin')).json();
   assert.equal(await evaluate(`document.querySelector('#translation-plugin .set-desc').textContent`),

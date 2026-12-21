@@ -244,7 +244,11 @@ try {
       && panel.querySelector('.paper-details-title').textContent === testPaper.title
       && panel.textContent.includes(testPaper.authors);
   })()`);
-  const intro = 'Editable introduction.\n\nSecond paragraph.';
+  const intro = '本文系统总结了 **MCP 生态中的四类攻击方式**，以及 $x^2$。\n\n- 第一项\n- 第二项\n\n| 对象 | 签名 |\n| --- | --- |\n| 组件 | `test` |';
+  const renderedIntro = `document.querySelector('.paper-intro-text strong')?.textContent === 'MCP 生态中的四类攻击方式'
+    && document.querySelectorAll('.paper-intro-text li').length === 2
+    && document.querySelector('.paper-intro-text td code')?.textContent === 'test'
+    && !!document.querySelector('.paper-intro-text .katex')`;
   await check('introduction is displayed as selectable text with an explicit edit action',
     `!document.querySelector('#paper-intro') && !!document.querySelector('[data-action="edit-paper-intro"]')`);
   await evaluate(`
@@ -280,17 +284,20 @@ try {
     Object.assign(LithubAPI, introTestAPI);
     document.querySelector('[data-action="libview"][data-id="grid"]').click();
   `);
-  await check('grid view keeps the selected paper and its saved introduction', `libraryEntry(testPaper).classList.contains('gcard')
+  await until('grid view keeps the selected paper and its saved introduction', `libraryEntry(testPaper).classList.contains('gcard')
     && libraryEntry(testPaper).getAttribute('aria-current') === 'true' && !document.querySelector('#paper-intro')
-    && document.querySelector('.paper-intro-text').textContent === testPaper.abstract`);
+    && ${renderedIntro}`);
   await evaluate(`
     document.querySelector('[data-action="edit-paper-intro"]').click();
+  `);
+  await check('editing restores Markdown source', `document.querySelector('#paper-intro').value === testPaper.abstract`);
+  await evaluate(`
     document.querySelector('#paper-intro').value = 'Cancelled changes';
     document.querySelector('#paper-intro').dispatchEvent(new Event('input', { bubbles: true }));
     document.querySelector('#paper-intro').dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
   `);
-  await check('Escape restores the saved introduction and returns to reading',
-    `!document.querySelector('#paper-intro') && document.querySelector('.paper-intro-text').textContent === testPaper.abstract`);
+  await until('Escape restores the saved introduction and returns to reading',
+    `!document.querySelector('#paper-intro') && ${renderedIntro}`);
   await send('Emulation.setDeviceMetricsOverride', { width: 1000, height: 800, deviceScaleFactor: 1, mobile: false });
   await check('details fit the right edge of a narrow window', `(() => {
     const panel = document.querySelector('#paper-details');
@@ -302,7 +309,7 @@ try {
   await check('closing details returns focus to the paper', `!document.querySelector('#paper-details') && document.activeElement === libraryEntry(testPaper)`);
   await send('Input.dispatchKeyEvent', { type: 'keyDown', key: ' ', code: 'Space', windowsVirtualKeyCode: 32 });
   await send('Input.dispatchKeyEvent', { type: 'keyUp', key: ' ', code: 'Space', windowsVirtualKeyCode: 32 });
-  await check('Space reselects the focused paper', `document.querySelector('.paper-intro-text').textContent === testPaper.abstract`);
+  await until('Space reselects the focused paper', `${renderedIntro}`);
   await send('Emulation.setDeviceMetricsOverride', { width: 1500, height: 1000, deviceScaleFactor: 1, mobile: false });
   await evaluate(`
     readerSession(testPaper.id).mode = 'en';

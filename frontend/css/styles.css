@@ -368,6 +368,9 @@ body:not(.desktop) .tb-drag { display: none; }
   color: var(--ink-3); font-size: 12px; padding: 4px 0;
 }
 .paper-intro-edit:hover, .paper-intro-add:hover { color: var(--accent); }
+.paper-intro-text.markdown-body { white-space: normal; overflow-x: auto; font-size: 14px; }
+.paper-intro-text.markdown-body > :last-child { margin-bottom: 0; }
+.paper-intro-text.markdown-body p { white-space: pre-line; }
 .paper-intro-text {
   white-space: pre-wrap; overflow-wrap: anywhere;
   font-size: 14px; line-height: 1.8; color: var(--ink-2);

@@ -192,7 +192,7 @@ function attachmentsHTML(p) {
     } else {
       rows.push(`<div class="att att-pending"><span class="att-ico">${I("languages", 14)}</span>
         <span class="att-label">译文尚未生成</span>
-        <button class="btn sm" data-action="translate" data-id="${p.id}">${I("sparkle", 13)}翻译全文</button></div>`);
+        <button class="btn sm" data-action="translate" data-id="${p.id}">${I("sparkle", 13)}${translationLabel()}</button></div>`);
     }
   } else {
     rows.push(attachRow({
@@ -546,6 +546,8 @@ function renderPaperDetails() {
     <div class="paper-details-footer">
       <button class="btn sm" data-action="open" data-id="${p.id}">${I("book", 14)}打开文献</button>
     </div>`;
+  const display = panel.querySelector(".paper-intro-text");
+  if (display) NoteEditor.renderIntro(display, intro).catch(() => { display.textContent = intro; });
   const editor = panel.querySelector("textarea");
   if (editor) {
     editor.value = intro;
@@ -805,8 +807,8 @@ function panesHTML(p) {
             : `<div class="pane-placeholder">
                  <div class="ph-ico">${I("languages", 26)}</div>
                  <h3>尚未翻译</h3>
-                 <p>点击右上角「翻译全文」，生成中文对照版</p>
-                 <button class="btn btn-primary" data-action="translate" data-id="${p.id}">${I("sparkle", 15)}翻译全文</button>
+                 <p>点击右上角「${translationLabel()}」，生成中文对照版</p>
+                 <button class="btn btn-primary" data-action="translate" data-id="${p.id}">${I("sparkle", 15)}${translationLabel()}</button>
                </div>`
         : p.translated
           ? pagesOf(p, "zh").map((blocks, i) => pageHTML(blocks, i + 1, "zh")).join("")
@@ -820,8 +822,8 @@ function panesHTML(p) {
             : `<div class="pane-placeholder">
                  <div class="ph-ico">${I("languages", 26)}</div>
                  <h3>尚未翻译</h3>
-                 <p>点击右上角「翻译全文」，生成中文对照版</p>
-                 <button class="btn btn-primary" data-action="translate" data-id="${p.id}">${I("sparkle", 15)}翻译全文</button>
+                 <p>点击右上角「${translationLabel()}」，生成中文对照版</p>
+                 <button class="btn btn-primary" data-action="translate" data-id="${p.id}">${I("sparkle", 15)}${translationLabel()}</button>
                </div>`}
     </section>`;
 
@@ -842,7 +844,7 @@ function panesHTML(p) {
         : `<div class="pane-placeholder">
              <div class="ph-ico">${I("languages", 26)}</div>
              <h3>双语对照版尚未生成</h3>
-             <p>先执行「翻译全文」，生成中文译文后即可并排对照</p>
+             <p>先执行「${translationLabel()}」，生成中文译文后即可并排对照</p>
            </div>`}
     </section>`;
 
@@ -901,9 +903,9 @@ function renderReader(id) {
     : null;
   const btnHTML = p.live
     ? (runningTask ? `${I("refresh", 15)}<span class="spin">翻译中 ${runningTask.progress || 0}%</span>`
-        : p.translated ? `${I("refresh", 15)}重新翻译` : `${I("languages", 15)}翻译全文`)
+        : p.translated ? `${I("refresh", 15)}重新翻译` : `${I("languages", 15)}${translationLabel()}`)
     : (state.translating[p.id] != null ? `${I("refresh", 15)}<span class="spin">翻译中 ${state.translating[p.id]}%</span>`
-        : p.translated ? `${I("refresh", 15)}重新翻译` : `${I("languages", 15)}翻译全文`);
+        : p.translated ? `${I("refresh", 15)}重新翻译` : `${I("languages", 15)}${translationLabel()}`);
   $("#view").innerHTML = `
   <div class="reader">
     <header class="reader-bar">
@@ -2590,6 +2592,10 @@ function buildWebAiPrompt(p) {
 const translationSubmissions = new Set();
 const translationCancellations = new Set();
 
+function translationLabel() {
+  return state.db.settings.bodyOnly === false ? "翻译全文" : "翻译正文";
+}
+
 async function submitTranslation(paperId) {
   if (translationSubmissions.has(paperId)) return;
   if (state.liveTasks.some(t => t.paper_id === paperId && ["queued", "running"].includes(t.status))) {
@@ -2873,7 +2879,7 @@ function renderSettings() {
       ${TranslationPlugin.html()}
       <section class="set-card">
         <h3>翻译引擎</h3>
-        <p class="set-desc">全文翻译基于本地 pdf2zh 管线（版面级替换，保留公式与图表）。默认使用免费 Bing 引擎；在「AI 服务」中配置 Key 后可切换为 OpenAI 兼容 API。</p>
+        <p class="set-desc">翻译基于本地 pdf2zh-next 引擎（版面级替换，保留公式与图表）。默认使用免费 Bing 引擎；在「AI 服务」中配置 Key 后可切换为 OpenAI 兼容 API。</p>
         <div class="prov-grid">
           <button class="prov-card ${s.engine === "bing" ? "active" : ""}" data-action="engine" data-id="bing">
             <b>Bing（免费）</b><span>无需配置，适合快速浏览</span>
@@ -2888,6 +2894,9 @@ function renderSettings() {
               ${["简体中文", "繁體中文", "English", "日本語"].map((l) => `<option ${s.target === l ? "selected" : ""}>${l}</option>`).join("")}
             </select>
           </label>
+        </div>
+        <div class="switch-row">
+          <label class="switch"><input type="checkbox" id="set-body-only" ${s.bodyOnly !== false ? "checked" : ""}><span class="switch-track"></span><span class="switch-label">不翻译参考文献和附录</span></label>
         </div>
         <div class="switch-row">
           <label class="switch"><input type="checkbox" id="set-dual" ${s.dualDefault ? "checked" : ""}><span class="switch-track"></span><span class="switch-label">翻译完成后默认进入左右对照模式</span></label>
@@ -4281,7 +4290,10 @@ document.addEventListener("click", (e) => {
       captureApiDraft(); selectApiProfile(id); deletingApi = '';
       render(); break;
     }
-    case "engine": state.db.settings.engine = id; render(); break;
+    case "engine":
+      state.db.settings.engine = id;
+      $$('[data-action="engine"]').forEach(card => card.classList.toggle("active", card.dataset.id === id));
+      break;
     case "peek-key": {
       const k = $("#set-key");
       k.type = k.type === "password" ? "text" : "password";
@@ -4329,6 +4341,7 @@ document.addEventListener("click", (e) => {
       if ($("#set-temp")) s.temperature = Number($("#set-temp").value);
       if ($("#set-engine-url")) s.engineURL = $("#set-engine-url").value;
       if ($("#set-target")) s.target = $("#set-target").value;
+      if ($("#set-body-only")) s.bodyOnly = $("#set-body-only").checked;
       if ($("#set-dual")) s.dualDefault = $("#set-dual").checked;
       if ($("#set-formula")) s.formulaProtect = $("#set-formula").checked;
       // 网页 AI 配置
@@ -4361,6 +4374,7 @@ document.addEventListener("click", (e) => {
           ...(Object.keys(keys).length ? { api_keys: keys } : {}),
           model: s.model || "",
           target_lang: "zh",
+          body_only: s.bodyOnly !== false,
           web_ai_url: s.webAiURL || "",
           web_ai_sites: s.webAiSites || [],
           // 内嵌方式固定为「嵌入我的浏览器」：设置页已去掉这个选项（只剩这一种实现）
@@ -5686,6 +5700,7 @@ function applyLiveSettings(cfg) {
   if (typeof cfg.provider === 'string') s.provider = cfg.provider;
   if (typeof cfg.temperature === 'number') s.temperature = cfg.temperature;
   // 翻译引擎：bing | openai（与设置页「翻译 → 引擎」对应）
+  s.bodyOnly = cfg.body_only !== false;
   if (cfg.service) s.engine = cfg.service === "openai" ? "openai" : "bing";
   // 每个服务商的 Key 掩码表
   if (cfg.keys && typeof cfg.keys === "object") {
@@ -5841,7 +5856,7 @@ async function pollTasks() {
       } else if (t && ["failed", "cancelled"].includes(t.status)) {
         const btn = $('.reader-bar [data-action="translate"]');
         if (btn) {
-          btn.innerHTML = p.translated ? `${I("refresh", 15)}重新翻译` : `${I("languages", 15)}翻译全文`;
+          btn.innerHTML = p.translated ? `${I("refresh", 15)}重新翻译` : `${I("languages", 15)}${translationLabel()}`;
           btn.classList.add("btn-primary"); btn.disabled = false;
         }
         $('.reader-bar [data-action="cancel-translation"]')?.remove();

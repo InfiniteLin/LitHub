@@ -144,6 +144,20 @@ def main() -> int:
         inspect.signature(high_level.do_translate_async_stream).bind(settings, "probe.pdf")
         return 0
     try:
+        if os.environ.get("LITHUB_BODY_ONLY") == "1" and len(settings.basic.input_files) == 1:
+            import translation_scope
+
+            folder = settings.get_output_dir()
+            with tempfile.TemporaryDirectory(dir=folder) as tmp:
+                source = next(iter(settings.basic.input_files))
+                file, last, mixed = translation_scope.prepare(source, Path(tmp))
+                if last:
+                    settings.pdf.pages = f"1-{last}"
+                    settings.basic.input_files = {file}
+                status = asyncio.run(_translate(settings))
+                if not status and mixed:
+                    translation_scope.restore(folder, Path(tmp), mixed)
+                return status
         return asyncio.run(_translate(settings))
     except KeyboardInterrupt:
         return 1

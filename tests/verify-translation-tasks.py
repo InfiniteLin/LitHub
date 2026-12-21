@@ -190,7 +190,8 @@ with tempfile.TemporaryDirectory(prefix='lithub-translation-') as temporary, con
 
     with patch.object(translate, '_start_task'):
         completed = start()
-    command = [sys.executable, '-c', "from pathlib import Path; Path('test-mono.pdf').write_bytes(b'test')"]
+    assert client.get('/api/settings').json()['body_only'] is True
+    command = [sys.executable, '-c', "import os; assert os.environ['LITHUB_BODY_ONLY']=='1'; from pathlib import Path; Path('test-mono.pdf').write_bytes(b'test')"]
     with patch.object(translate.plugin_manager, 'runtime', return_value=(command, base / 'engine-home')), patch.object(translate, '_page_count', return_value=1):
         translate._run_one(completed['id'])
     assert store.get_task(completed['id'])['status'] == 'done'
@@ -223,7 +224,9 @@ with tempfile.TemporaryDirectory(prefix='lithub-translation-') as temporary, con
     assert store.get_paper('p1')['translated_file'] == old
     with patch.object(translate, '_start_task'):
         renewed = restart()
-    command = [sys.executable,'-c',"import sys; from pathlib import Path; assert '--ignore-cache' in sys.argv; Path('new-mono.pdf').write_bytes(b'new')"]
+    assert client.post('/api/settings', json={'body_only': False}).json()['body_only'] is False
+    assert client.get('/api/settings').json()['body_only'] is False
+    command = [sys.executable,'-c',"import sys,os; assert os.environ['LITHUB_BODY_ONLY']=='0'; from pathlib import Path; assert '--ignore-cache'  in sys.argv; Path('new-mono.pdf').write_bytes(b'new')"]
     with patch.object(translate.plugin_manager, 'runtime', return_value=(command, base / 'engine-home')), patch.object(translate, '_page_count', return_value=1):
         translate._run_one(renewed['id'])
     current = store.get_paper('p1')

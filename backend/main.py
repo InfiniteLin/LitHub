@@ -38,7 +38,7 @@ try:
 except Exception:  # 非 Windows / 缺依赖时不影响其它接口
     browser_embed = None
 
-SERVICE_VERSION = "0.4.5"
+SERVICE_VERSION = "0.4.6"
 
 
 @contextlib.asynccontextmanager
@@ -626,6 +626,7 @@ class SettingsBody(BaseModel):
     model: str | None = None
     temperature: float | None = None
     target_lang: str | None = None
+    body_only: bool | None = None
     web_ai_url: str | None = None
     web_ai_sites: list[dict] | None = None
     web_ai_export: str | None = None

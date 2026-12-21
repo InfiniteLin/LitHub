@@ -36,6 +36,7 @@ DEFAULT_SETTINGS = {
     "model": "",
     "temperature": 0.3,
     "target_lang": "zh",
+    "body_only": True,
     # ---- 网页 AI（免 token 路线）：在系统浏览器里打开，沿用本机已登录的账号 ----
     "web_ai_url": "https://chat.deepseek.com/",   # 默认站点，可在设置里改
     "web_ai_sites": [],                            # 常用站点列表 [{name, url}]

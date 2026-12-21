@@ -15,7 +15,7 @@ const NoteEditor=(()=>{
   async function load(){
     if(kit)return kit;
     if(!loading)loading=(async()=>{
-      const link=document.createElement('link');link.rel='stylesheet';link.href=new URL('vendor/muya/index.css',document.baseURI);document.head.append(link);
+      const link=document.createElement('link');link.rel='stylesheet';link.href=new URL('vendor/muya/index.css',document.baseURI);if(!Array.from(document.styleSheets).some(sheet=>sheet.href===link.href))document.head.append(link);
       const lib=await import(new URL('vendor/muya/index.js',document.baseURI));
       for(const name of ['InlineFormatToolbar','CodeBlockLanguageSelector','FootnoteTool','ParagraphFrontButton','ParagraphFrontMenu','ParagraphQuickInsertMenu','TableColumnToolbar','TableDragBar','TableRowColumMenu','ImageResizeBar','ImageToolBar','PreviewToolBar'])lib.Muya.use(lib[name]);
       lib.Muya.use(lib.LinkTools,{jumpClick:info=>{const url=info?.href;if(/^https?:\/\//i.test(url))window.open(url,'_blank','noopener,noreferrer');}});
@@ -82,11 +82,35 @@ const NoteEditor=(()=>{
   }
   function renderPreview(){
     if(!preview)return;
-    preview.innerHTML=kit.renderToStaticHTML(editorImages(value),{sanitize:true});
+    renderMarkdown(preview,editorImages(value));
+  }
+  async function renderIntro(target,text){
+    await load();
+    if(!target.isConnected)return;
+    const template=document.createElement('template');
+    renderMarkdown(template,text);
+    const content=template.content;
+    // Abstracts may come from imported metadata. Keep app actions out of the preview.
+    for(const el of content.querySelectorAll('*')){
+      for(const name of el.getAttributeNames()){
+        if(name.startsWith('data-')||name==='id'||name==='name'||name==='style'&&!el.closest('.katex'))el.removeAttribute(name);
+      }
+    }
+    for(const link of content.querySelectorAll('a')){
+      if(!/^https?:\/\//i.test(link.getAttribute('href')||''))link.removeAttribute('href');
+      link.target='_blank';
+      link.rel='noopener noreferrer';
+    }
+    for(const image of content.querySelectorAll('img'))image.replaceWith(image.alt);
+    target.replaceChildren(content);
+    target.classList.add('markdown-body');
+  }
+  function renderMarkdown(root,text){
+    root.innerHTML=kit.renderToStaticHTML(text,{sanitize:true});
     // Muya's static parser misses inline math adjacent to Chinese punctuation
     // in tight lists. Render those remaining text tokens with the same parser.
-    const walker=document.createTreeWalker(preview,NodeFilter.SHOW_TEXT),nodes=[];
-    while(walker.nextNode())if(!walker.currentNode.parentElement.closest('pre,code,.katex'))nodes.push(walker.currentNode);
+    const walker=document.createTreeWalker(root.content||root,NodeFilter.SHOW_TEXT),nodes=[];
+    while(walker.nextNode())if(!walker.currentNode.parentElement?.closest('pre,code,.katex'))nodes.push(walker.currentNode);
     for(const node of nodes){
       const pattern=/(?<![\\$])\$(?!\$)([^$\n]+?)\$(?!\$)/g;let match,start=0,changed=false;
       const fragment=document.createDocumentFragment();
@@ -323,5 +347,5 @@ const NoteEditor=(()=>{
     }
     instance=null;container=null;callbacks={};lastSelection=null;liveHost=preview=scroll=null;resolvedText.clear();
   }
-  return {mount,destroy,getValue,setValue,setMode,insertValue,resolveText,focus,focusEnd,bookmark,restoreBookmark,headings,scrollToHeading,setEditable,refreshTheme:()=>{},isMounted:()=>!!container,MODES,getMode:()=>mode,_instance:()=>instance,_ready:()=>ready};
+  return {renderIntro,mount,destroy,getValue,setValue,setMode,insertValue,resolveText,focus,focusEnd,bookmark,restoreBookmark,headings,scrollToHeading,setEditable,refreshTheme:()=>{},isMounted:()=>!!container,MODES,getMode:()=>mode,_instance:()=>instance,_ready:()=>ready};
 })();

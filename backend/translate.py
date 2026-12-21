@@ -122,6 +122,7 @@ def _run_one(task_id: str):
     isolated_home.mkdir(parents=True, exist_ok=True)
     env = {key: value for key, value in os.environ.items() if not key.upper().startswith("PDF2ZH_")}
     env.update(PYTHONIOENCODING="utf-8", USERPROFILE=str(isolated_home), HOME=str(isolated_home))
+    env["LITHUB_BODY_ONLY"] = "1" if cfg.get("body_only", True) else "0"
     if service == "openai":
         if not all(cfg.get(k) for k in ("api_key", "base_url", "model")):
             raise ValueError("请先在「设置 → AI 服务」添加并配置 API，或改用必应翻译")
