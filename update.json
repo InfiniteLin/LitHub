@@ -1,17 +1,17 @@
 {
   "schemaVersion": 1,
   "release": {
-    "tag_name": "v0.4.5",
-    "name": "文枢 LitHub v0.4.5",
+    "tag_name": "v0.4.6",
+    "name": "文枢 LitHub v0.4.6",
     "draft": false,
     "prerelease": false,
-    "body": "## 修复与改进\n\n- 修复从网页版 ChatGPT 复制单张表格后，笔记只显示 Markdown 竖线、无法渲染为表格的问题。\n- 支持直接粘贴网页富文本表格和 Markdown 表格，保留单元格中的行内代码、尖括号和中文内容。\n- 支持空表格粘贴；代码块中的表格示例继续保留为代码。\n- 验证表格粘贴的撤销、重做、阅读模式及保存后重新打开，并完成笔记图片和公式的回归检查。\n\n## 下载与使用\n\n下载 **LitHub-0.4.5-win-x64.zip**，完整解压后运行 **LitHub.exe**。已有用户也可在应用内更新。\n\n附件包含 ZIP、SHA256SUMS.txt 和 update.json。\n",
+    "body": "## 翻译\n\n- 默认跳过参考文献、附录和补充材料，减少发送给翻译模型的文本。需要全文翻译时，在「设置 → 翻译」关闭「不翻译参考文献和附录」并保存。\n- 正文和参考文献共用一页时，按版面分区翻译，保留原文页码和双语对照。未识别到章节标题时仍翻译全文。\n\n## 文献简介\n\n- 简介支持 Markdown 排版，可显示加粗、列表、引用、代码、表格和数学公式。点击「编辑」即可修改原始 Markdown。\n\n## 下载\n\nWindows x64 用户下载 LitHub-0.4.6-win-x64.zip，完整解压后运行 LitHub.exe。已有用户可在「设置 → 关于与更新」中升级。\n",
     "assets": [
       {
-        "name": "LitHub-0.4.5-win-x64.zip",
-        "size": 388976265,
+        "name": "LitHub-0.4.6-win-x64.zip",
+        "size": 388979176,
         "state": "uploaded",
-        "digest": "sha256:c0ad52b9f1c5dd97683a7f8a64451c452b37979ada24afc846c43a1b8083ed91"
+        "digest": "sha256:c923ecbfa734d9d3c05c244d6423ae748e7dae18ecb0f055061b3149a4f9ffde"
       }
     ]
   }
