@@ -101,33 +101,82 @@ def txt_path(paper_id: str, lang: str = "en") -> Path:
     return TEXT_DIR / (f"{paper_id}.zh.txt" if lang == "zh" else f"{paper_id}.txt")
 
 
-def extract_text(pdf_path: Path) -> str:
-    from pypdf import PdfReader
+def extract_text_from_doc(doc) -> str:
+    """从已打开的 PyMuPDF 文档提取全文（受 MAX_PAGES / MAX_CHARS 限制）。"""
+    parts = []
+    total = 0
+    limit = min(len(doc), MAX_PAGES)
+    for idx in range(limit):
+        chunk = (doc[idx].get_text("text") or "").strip()
+        if chunk:
+            parts.append(chunk)
+            total += len(chunk) + 1
+            if total >= MAX_CHARS:
+                break
+    return "\n".join(parts)[:MAX_CHARS]
 
+
+def extract_text(pdf_path: Path) -> str:
     try:
+        import fitz
+
+        with fitz.open(str(pdf_path)) as doc:
+            return extract_text_from_doc(doc)
+    except Exception:
+        pass
+    try:
+        from pypdf import PdfReader
+
         reader = PdfReader(str(pdf_path))
         parts = []
+        total = 0
         for page in reader.pages[:MAX_PAGES]:
-            parts.append((page.extract_text() or "").strip())
+            chunk = (page.extract_text() or "").strip()
+            if chunk:
+                parts.append(chunk)
+                total += len(chunk) + 1
+                if total >= MAX_CHARS:
+                    break
         return "\n".join(parts)[:MAX_CHARS]
     except Exception:
         return ""
 
 
-def index_paper(paper_id: str, pdf_path: Path, lang: str = "en") -> bool:
-    """提取全文 → 写旁车 txt → 写入 FTS。无可提取文本时返回 False。"""
+def _load_or_extract_text(paper_id: str, pdf_path: Path, lang: str = "en",
+                          *, text: str | None = None, force: bool = False) -> str:
     _ensure_dirs()
     tp = txt_path(paper_id, lang)
-    text = tp.read_text(encoding="utf-8") if tp.exists() else extract_text(pdf_path)
-    if not text.strip():
+    if text is not None:
+        resolved = text[:MAX_CHARS]
+        if resolved.strip():
+            tp.write_text(resolved, encoding="utf-8")
+        return resolved
+    if not force and tp.exists():
+        return tp.read_text(encoding="utf-8")
+    resolved = extract_text(pdf_path)
+    if resolved.strip():
+        tp.write_text(resolved, encoding="utf-8")
+    elif force:
+        tp.unlink(missing_ok=True)
+    return resolved
+
+
+def index_paper(paper_id: str, pdf_path: Path, lang: str = "en",
+                *, text: str | None = None, force: bool = False) -> bool:
+    """提取全文 → 写旁车 txt → 写入 FTS。无可提取文本时返回 False。"""
+    resolved = _load_or_extract_text(paper_id, pdf_path, lang, text=text, force=force)
+    if not resolved.strip():
+        if force and (_conn is not None or DB_PATH.exists()):
+            with _session() as conn:
+                _ensure_db(conn)
+                conn.execute("DELETE FROM fts WHERE paper_id = ? AND lang = ?", (paper_id, lang))
+                conn.commit()
         return False
-    if not tp.exists():
-        tp.write_text(text, encoding="utf-8")
     with _session() as conn:
         _ensure_db(conn)
         conn.execute("DELETE FROM fts WHERE paper_id = ? AND lang = ?", (paper_id, lang))
         conn.execute("INSERT INTO fts (content, paper_id, lang) VALUES (?, ?, ?)",
-                     (text, paper_id, lang))
+                     (resolved, paper_id, lang))
         conn.commit()
     return True
 
@@ -135,7 +184,7 @@ def index_paper(paper_id: str, pdf_path: Path, lang: str = "en") -> bool:
 def remove_paper(paper_id: str):
     for lang in ("en", "zh"):
         txt_path(paper_id, lang).unlink(missing_ok=True)
-    if _conn is not None:
+    if _conn is not None or DB_PATH.exists():
         with _session() as conn:
             _ensure_db(conn)
             conn.execute("DELETE FROM fts WHERE paper_id = ?", (paper_id,))
@@ -143,26 +192,41 @@ def remove_paper(paper_id: str):
 
 
 def rebuild(papers, pdf_of) -> int:
-    """全量重建（启动时后台执行）：缺 txt 的从 PDF 提取；索引整体从 txt 重建。返回索引篇数。"""
+    """全量重建（启动时后台执行）：锁外准备文本，单事务切换索引并截断 WAL。"""
     _ensure_dirs()
-    with _session() as conn:
-        _ensure_db(conn)
-        conn.execute("DELETE FROM fts")
-        conn.commit()
-    n = 0
+    rows: list[tuple[str, str, str]] = []
+    indexed_papers: set[str] = set()
     for p in papers:
         pid = p["id"]
         try:
-            if index_paper(pid, pdf_of(pid), "en"):
-                n += 1
+            en_text = _load_or_extract_text(pid, pdf_of(pid), "en")
+            if en_text.strip():
+                rows.append((en_text, pid, "en"))
+                indexed_papers.add(pid)
         except Exception:
-            continue
+            pass
         if p.get("translated") and p.get("translated_file"):
             try:
-                index_paper(pid, Path(p["translated_file"]), "zh")
+                zh_text = _load_or_extract_text(pid, Path(p["translated_file"]), "zh")
+                if zh_text.strip():
+                    rows.append((zh_text, pid, "zh"))
             except Exception:
-                continue
-    return n
+                pass
+    with _session() as conn:
+        _ensure_db(conn)
+        conn.execute("DELETE FROM fts")
+        if rows:
+            conn.executemany("INSERT INTO fts (content, paper_id, lang) VALUES (?, ?, ?)", rows)
+        conn.commit()
+        try:
+            conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+        except sqlite3.OperationalError:
+            pass
+    return len(indexed_papers)
+
+
+def _escape_like(value: str) -> str:
+    return value.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
 
 
 def search(q: str, limit: int = SEARCH_LIMIT):
@@ -187,9 +251,10 @@ def search(q: str, limit: int = SEARCH_LIMIT):
             for pid, snip in rows:
                 out.setdefault(pid, snip)
         else:
+            escaped = _escape_like(q)
             rows = conn.execute(
-                "SELECT DISTINCT paper_id FROM fts WHERE content LIKE ? LIMIT ?",
-                (f"%{q}%", limit),
+                "SELECT DISTINCT paper_id FROM fts WHERE content LIKE ? ESCAPE '\\' LIMIT ?",
+                (f"%{escaped}%", limit),
             ).fetchall()
             for (pid,) in rows:
                 out.setdefault(pid, "")

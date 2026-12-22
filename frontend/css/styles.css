@@ -2023,3 +2023,34 @@ body.sidebar-resizing, body.sidebar-resizing * { cursor: col-resize !important; 
 .note-muya-host .mu-container :is(p,blockquote,ul,ol,dl,table,figure:not(.mu-table)) { padding-top:.2em; padding-bottom:.2em; }
 .note-muya-host .mu-container :is(h1,h2,h3,h4,h5,h6) { padding-top:.3em; padding-bottom:.25em; }
 .note-md-preview p { margin:.4em 0; }
+
+/* ---------- PDF 阅读器：目录大纲、页码跳转与页内查找 ---------- */
+.reader-nav-group { display: flex; align-items: center; gap: 4px; padding-right: 4px; border-right: 1px solid var(--line); }
+.page-nav { display: inline-flex; align-items: center; gap: 4px; height: 28px; padding: 0 7px; border-radius: 6px; border: 1px solid var(--line); background: var(--surface); font-size: 12px; color: var(--ink-2); font-variant-numeric: tabular-nums; }
+.page-nav input { width: 34px; border: 0; background: transparent; color: var(--ink); text-align: center; font: inherit; padding: 0; outline: none; }
+.page-nav:focus-within { border-color: var(--accent); box-shadow: 0 0 0 2px var(--accent-soft); }
+.reader-nav-group .icon-btn.is-on { color: var(--accent); background: var(--accent-soft); }
+
+.pdf-toc-panel { position: fixed; top: var(--reader-float-top, calc(var(--titlebar-h) + 64px)); left: 12px; bottom: 16px; width: min(300px, calc(100vw - 24px)); background: var(--surface); border: 1px solid var(--line); border-radius: 10px; box-shadow: var(--shadow-page); z-index: 160; display: flex; flex-direction: column; overflow: hidden; }
+.pdf-toc-panel[hidden] { display: none; }
+.pdf-toc-head { display: flex; align-items: center; justify-content: space-between; padding: 10px 12px; border-bottom: 1px solid var(--line); font-size: 13px; font-weight: 600; color: var(--ink); }
+.pdf-toc-body { flex: 1; overflow: auto; padding: 6px; }
+.pdf-toc-empty { padding: 18px 12px; font-size: 12px; color: var(--ink-3); text-align: center; }
+.pdf-toc-btn { display: flex; align-items: center; gap: 8px; width: 100%; border: 0; background: transparent; color: var(--ink-2); text-align: left; font-size: 12.5px; line-height: 1.4; padding: 6px 8px 6px calc(8px + var(--depth, 0) * 14px); border-radius: 6px; cursor: pointer; }
+.pdf-toc-btn:hover { background: var(--bg); color: var(--ink); }
+.pdf-toc-btn.active { background: var(--accent-soft); color: var(--accent); font-weight: 500; }
+.pdf-toc-label { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.pdf-toc-pg { flex: none; font-size: 11px; color: var(--ink-3); font-variant-numeric: tabular-nums; }
+
+.pdf-find-bar { position: fixed; top: var(--reader-float-top, calc(var(--titlebar-h) + 64px)); right: 16px; z-index: 170; display: flex; align-items: center; gap: 4px; padding: 6px 8px; background: var(--surface); border: 1px solid var(--line); border-radius: 9px; box-shadow: var(--shadow-page); }
+.pdf-find-bar[hidden] { display: none; }
+.pdf-find-bar input { width: 196px; height: 28px; padding: 0 8px; border: 1px solid var(--line); border-radius: 6px; background: var(--bg); color: var(--ink); font-size: 12.5px; outline: none; }
+.pdf-find-bar input:focus { border-color: var(--accent); }
+.pdf-find-count { min-width: 48px; text-align: center; font-size: 11.5px; color: var(--ink-2); font-variant-numeric: tabular-nums; padding: 0 4px; }
+.pdf-find-count.is-empty { color: var(--danger, #c44); }
+#pdf-find-case { font-size: 11px; font-weight: 600; width: 26px; }
+#pdf-find-case.is-on { color: var(--accent); background: var(--accent-soft); }
+
+.pdf-search-layer { position: absolute; inset: 0; pointer-events: none; z-index: 3; }
+.pdf-search-hit { position: absolute; background: rgba(255, 214, 64, 0.42); border-radius: 2px; }
+.pdf-search-hit.is-active { background: rgba(235, 118, 45, 0.62); outline: 1.5px solid rgba(196, 75, 22, 0.9); }

@@ -36,8 +36,36 @@ window.PdfAnnot = (() => {
 
   /* ---------- 选区 → 归一化矩形 ---------- */
 
-  /* 从当前 window.getSelection() 里提取落在某个 .pdf-page 内的矩形
-     返回 { pageEl, pageIndex, rects:[{x,y,w,h}], text } 或 null */
+  /* 提取单页内归一化矩形 */
+  function pageSegmentFromRange(pageEl, range) {
+    const pageRect = pageEl.getBoundingClientRect();
+    if (!pageRect.width || !pageRect.height) return null;
+    const rawRects = [];
+    for (const r of range.getClientRects()) {
+      if (r.width < 1 || r.height < 1) continue;
+      // 过滤完全落在本页之外的矩形（跨页时兜底）
+      if (r.right <= pageRect.left || r.left >= pageRect.right || r.bottom <= pageRect.top || r.top >= pageRect.bottom) continue;
+      rawRects.push(r);
+    }
+    const merged = mergeRects(rawRects);
+    const rects = merged.map((r) => ({
+      x: clamp01((r.left - pageRect.left) / pageRect.width),
+      y: clamp01((r.top - pageRect.top) / pageRect.height),
+      w: clamp01(r.width / pageRect.width),
+      h: clamp01(r.height / pageRect.height),
+    })).filter((r) => r.w > 0 && r.h > 0);
+    if (!rects.length) return null;
+    const pdf = pageEl.parentElement?._pdf || pageEl.closest(".pane")?._pdf;
+    let pageIndex = 0;
+    if (pdf?.metas) {
+      pageIndex = pdf.metas.findIndex((m) => m.sides.some((s) => s.div === pageEl));
+      if (pageIndex < 0) pageIndex = 0;
+    }
+    return { pageEl, pageIndex, rects };
+  }
+
+  /* 从当前 window.getSelection() 里提取落在 .pdf-page 内的矩形（支持单页与跨页选区）
+     返回 { pageEl, pageIndex, rects:[{x,y,w,h}], pages:[{pageEl,pageIndex,rects}], text, view } 或 null */
   function selectionToRects() {
     const sel = window.getSelection();
     if (!sel || !sel.rangeCount) return null;
@@ -45,41 +73,52 @@ window.PdfAnnot = (() => {
     if (!text) return null;
 
     const range = sel.getRangeAt(0);
-    const pageEl = (range.commonAncestorContainer.nodeType === 1
+    const ancestor = range.commonAncestorContainer.nodeType === 1
       ? range.commonAncestorContainer
-      : range.commonAncestorContainer.parentElement)?.closest?.(".pdf-page");
-    if (!pageEl) return null;
+      : range.commonAncestorContainer.parentElement;
+    const singlePage = ancestor?.closest?.(".pdf-page");
 
-    const pageRect = pageEl.getBoundingClientRect();
-    if (!pageRect.width || !pageRect.height) return null;
-
-    // 逐行取矩形：直接拿 range 的 client rects 会得到每行的框
-    const rawRects = [];
-    const rectList = range.getClientRects();
-    for (const r of rectList) {
-      if (r.width < 1 || r.height < 1) continue;
-      rawRects.push(r);
+    if (singlePage) {
+      const seg = pageSegmentFromRange(singlePage, range);
+      if (!seg) return null;
+      return { ...seg, pages: [seg], text, view: viewFor(singlePage.closest('.pane')) };
     }
-    // 合并同一行（y 接近）的碎片，避免一个字一个矩形
-    const merged = mergeRects(rawRects);
 
-    const rects = merged.map((r) => ({
-      x: clamp01((r.left - pageRect.left) / pageRect.width),
-      y: clamp01((r.top - pageRect.top) / pageRect.height),
-      w: clamp01(r.width / pageRect.width),
-      h: clamp01(r.height / pageRect.height),
-    })).filter((r) => r.w > 0 && r.h > 0);
+    // 跨页选区：在所属 .pane 内按文档顺序收集每个相交 .pdf-page 的归一化矩形
+    const startPage = (range.startContainer.nodeType === 1 ? range.startContainer : range.startContainer.parentElement)?.closest?.(".pdf-page");
+    const endPage = (range.endContainer.nodeType === 1 ? range.endContainer : range.endContainer.parentElement)?.closest?.(".pdf-page");
+    const pane = startPage?.closest?.(".pane") || endPage?.closest?.(".pane") || ancestor?.closest?.(".pane");
+    if (!pane) return null;
 
-    if (!rects.length) return null;
+    const pageEls = [...pane.querySelectorAll(".pdf-page")].filter((el) => {
+      try { return range.intersectsNode(el); } catch { return false; }
+    });
+    if (!pageEls.length) return null;
 
-    // 页码：页面在 metas 中的下标 + 1
-    const pdf = pageEl.parentElement?._pdf || pageEl.closest(".pane")?._pdf;
-    let pageIndex = 0;
-    if (pdf?.metas) {
-      pageIndex = pdf.metas.findIndex((m) => m.sides.some((s) => s.div === pageEl));
-      if (pageIndex < 0) pageIndex = 0;
+    const pages = [];
+    for (const pageEl of pageEls) {
+      const textLayer = pageEl.querySelector(".textLayer") || pageEl;
+      let subRange = range;
+      if (typeof document.createRange === "function") {
+        try {
+          const clipped = document.createRange();
+          clipped.selectNodeContents(textLayer);
+          if (range.compareBoundaryPoints(Range.START_TO_START, clipped) > 0) {
+            clipped.setStart(range.startContainer, range.startOffset);
+          }
+          if (range.compareBoundaryPoints(Range.END_TO_END, clipped) < 0) {
+            clipped.setEnd(range.endContainer, range.endOffset);
+          }
+          subRange = clipped;
+        } catch {
+          subRange = range;
+        }
+      }
+      const seg = pageSegmentFromRange(pageEl, subRange);
+      if (seg) pages.push(seg);
     }
-    return { pageEl, pageIndex, rects, text, view: viewFor(pageEl.closest('.pane')) };
+    if (!pages.length) return null;
+    return { ...pages[0], pages, text, view: viewFor(pane) };
   }
 
   const clamp01 = (v) => Math.max(0, Math.min(1, v));
@@ -381,8 +420,17 @@ window.PdfAnnot = (() => {
   }
 
   function select(pane, annId) {
-    storeFor(pane).selected = annId;
-    repaint(pane);
+    const st = storeFor(pane);
+    const prev = st.selected;
+    if (prev === annId) return;
+    st.selected = annId;
+    const affected = new Set();
+    for (const [idx, list] of st.byPage) {
+      if ((prev && list.some((a) => a.id === prev)) || (annId && list.some((a) => a.id === annId))) {
+        affected.add(idx);
+      }
+    }
+    for (const idx of affected) paintPage(pane, idx);
   }
 
   function hitTest(pane, pageEl, clientX, clientY) {

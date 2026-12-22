@@ -41,7 +41,9 @@ const I = (() => {
     trash: wrap('<path d="M3 6h18"/><path d="M8 6V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/><path d="M10 11v6"/><path d="M14 11v6"/>'),
     file: wrap('<path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><path d="M14 2v6h6"/><path d="M9 13h6"/><path d="M9 17h6"/>'),
     chevD: wrap('<path d="M6 9l6 6 6-6"/>'),
+    chevU: wrap('<path d="M18 15l-6-6-6 6"/>'),
     chevR: wrap('<path d="M9 6l6 6-6 6"/>'),
+    toc: wrap('<path d="M4 6h16"/><path d="M4 12h12"/><path d="M8 18h12"/>'),
     sync: wrap('<path d="M21 12a9 9 0 1 1-2.6-6.3"/><path d="M21 3v6h-6"/><path d="M3 12v3"/>'),
     external: wrap('<path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/><path d="M15 3h6v6"/><path d="M10 14L21 3"/>'),
     play: wrap('<path d="M6 4l14 8-14 8z"/>'),
@@ -921,6 +923,15 @@ function renderReader(id) {
         <button class="seg-btn ${r.mode === "zh" ? "active" : ""}" data-action="mode" data-id="zh">译文</button>
       </div>
       <div class="reader-right">
+        ${p.live ? `<div class="reader-nav-group">
+          <button class="icon-btn sm" data-action="pdf-toc" title="目录大纲" aria-label="目录大纲">${I("toc", 15)}</button>
+          <div class="page-nav" title="输入页码后回车跳转">
+            <input id="pdf-page-input" type="text" inputmode="numeric" value="1" aria-label="当前页码" />
+            <span>/</span>
+            <span id="pdf-page-total">${p.pages || "-"}</span>
+          </div>
+          <button class="icon-btn sm" data-action="pdf-find" title="查找文档内容（Ctrl+F）" aria-label="查找文档内容">${I("search", 15)}</button>
+        </div>` : ""}
         <div class="zoom">
           <button class="icon-btn sm" data-action="zoom" data-id="-1" title="缩小（Ctrl+-）">${I("zoomOut", 15)}</button>
           <label class="select-wrap zoom-sel" title="缩放">
@@ -951,7 +962,24 @@ function renderReader(id) {
     </header>
     <div class="panes ${r.mode}${r.webAi ? " has-webai" : ""}" id="panes" style="--pw:${Math.round(660 * r.zoom)}">
       ${panesHTML(p)}
+    </div>
+    <aside id="pdf-toc-panel" class="pdf-toc-panel" hidden aria-label="PDF 目录大纲">
+      <div class="pdf-toc-head">
+        <span>目录大纲</span>
+        <button class="icon-btn sm" data-action="pdf-toc-close" title="关闭目录" aria-label="关闭目录">${I("x", 14)}</button>
+      </div>
+      <div class="pdf-toc-body" id="pdf-toc-body"></div>
+    </aside>
+    <div id="pdf-find-bar" class="pdf-find-bar" hidden role="search" aria-label="PDF 页内查找">
+      <input id="pdf-find-input" type="text" placeholder="查找文档内容…" aria-label="查找关键词" />
+      <span id="pdf-find-count" class="pdf-find-count"></span>
+      <button type="button" class="icon-btn sm" id="pdf-find-case" title="区分大小写" aria-pressed="false">Aa</button>
+      <button type="button" class="icon-btn sm" data-action="pdf-find-prev" title="上一处（Shift+Enter）" aria-label="上一处">${I("chevU", 14)}</button>
+      <button type="button" class="icon-btn sm" data-action="pdf-find-next" title="下一处（Enter）" aria-label="下一处">${I("chevD", 14)}</button>
+      <button type="button" class="icon-btn sm" data-action="pdf-find-close" title="关闭（Esc）" aria-label="关闭查找">${I("x", 14)}</button>
+    </div>
   </div>`;
+  bindReaderNavControls();
   // 确保 state.reader 就是这篇文献的会话对象（渲染期间新建）
   if (!readerSessions.has(id)) readerSessions.set(id, r);
   // 之前开过网页 AI、窗口也还在（离开阅读器只是隐藏）：afterReaderRender 会按
@@ -1181,6 +1209,7 @@ function updateWebAiOcclusion() {
 
 /* 合并多次调用到一帧，避免拖动时每个 pointermove 都发 IPC */
 function scheduleWebAiSync() {
+  if (!state.reader?.webAi && !webAiController.owner && !document.body.classList.contains("webai-open")) return;
   if (webAiSyncRaf) return;
   webAiSyncRaf = requestAnimationFrame(() => {
     webAiSyncRaf = 0;
@@ -1367,7 +1396,14 @@ function mountPdfHosts(p) {
   $$(".pdf-host").forEach(async (host) => {
     const pane = host.parentElement;
     host.remove();
-    const opts = { fit: state.reader.fit, zoom: state.reader.zoom, referenceColumns: host.dataset.srcCompare ? 2 : 1 };
+    const opts = {
+      fit: state.reader.fit,
+      zoom: state.reader.zoom,
+      referenceColumns: host.dataset.srcCompare ? 2 : 1,
+      onPageChange: (info) => {
+        if (pane === activePdfPane()) updatePageNav(info);
+      },
+    };
     try {
       if (host.dataset.srcCompare) {
         // 左右并排对照版：单文档（页宽 = 原文 + 译文），按页面宽度自适应
@@ -1380,6 +1416,7 @@ function mountPdfHosts(p) {
       if (state.route.view !== "reader" || state.route.id !== p.id || !pane.isConnected) return;
       restoreReaderScroll(p.id);
       updateZoomLabel();
+      updatePageNav(PdfView.pageInfo(pane));
       // PDF 就绪后加载该文献的批注并绘制
       await loadAnnotations(p);
       applyNoteReference(p, pane);
@@ -1389,6 +1426,206 @@ function mountPdfHosts(p) {
         `<div class="pane-placeholder"><div class="ph-ico">${I("alert", 24)}</div><h3>PDF 渲染失败</h3><p>${esc(String(err.message || err))}</p></div>`);
     }
   });
+}
+
+/* ---------------- PDF 目录大纲 / 页码跳转 / 页内查找 ---------------- */
+
+function updatePageNav(info) {
+  const input = $("#pdf-page-input");
+  const total = $("#pdf-page-total");
+  if (!info || !info.total) return;
+  if (total) total.textContent = String(info.total);
+  if (input && document.activeElement !== input) {
+    input.value = String(info.current || 1);
+  }
+}
+
+let pdfFindTimer = null;
+let pdfFindCaseSensitive = false;
+let pdfTocNodes = [];
+
+function renderTocTree(nodes, depth = 0) {
+  return nodes.map((node) => {
+    const idx = pdfTocNodes.length;
+    pdfTocNodes.push(node);
+    const hasKids = node.items && node.items.length > 0;
+    const pageTag = node.page ? `<span class="pdf-toc-pg">${node.page}</span>` : "";
+    return `<div class="pdf-toc-item" style="--depth:${depth}">
+      <button type="button" class="pdf-toc-btn" data-toc-idx="${idx}" title="${esc(node.title)}">
+        <span class="pdf-toc-label">${esc(node.title)}</span>${pageTag}
+      </button>
+      ${hasKids ? `<div class="pdf-toc-children">${renderTocTree(node.items, depth + 1)}</div>` : ""}
+    </div>`;
+  }).join("");
+}
+
+function syncReaderFloatTop() {
+  const bar = $(".reader-bar");
+  if (!bar) return;
+  const top = Math.max(48, Math.round(bar.getBoundingClientRect().bottom + 8));
+  document.documentElement.style.setProperty("--reader-float-top", `${top}px`);
+}
+
+async function togglePdfToc(forceOpen) {
+  const panel = $("#pdf-toc-panel");
+  const btn = $('[data-action="pdf-toc"]');
+  if (!panel) return;
+  const next = typeof forceOpen === "boolean" ? forceOpen : panel.hidden;
+  if (next) syncReaderFloatTop();
+  panel.hidden = !next;
+  btn?.classList.toggle("is-on", next);
+  if (!next) return;
+  const body = $("#pdf-toc-body");
+  const pane = activePdfPane();
+  if (!body || !pane?._pdf) {
+    if (body) body.innerHTML = `<div class="pdf-toc-empty">文档尚未加载完成</div>`;
+    return;
+  }
+  body.innerHTML = `<div class="pdf-toc-empty">正在读取目录…</div>`;
+  const outline = await PdfView.getOutline(pane);
+  if (!panel.isConnected || panel.hidden) return;
+  if (!outline.length) {
+    body.innerHTML = `<div class="pdf-toc-empty">此 PDF 未包含内置目录大纲</div>`;
+    return;
+  }
+  pdfTocNodes = [];
+  body.innerHTML = renderTocTree(outline);
+}
+
+function openPdfFindBar(prefill = "") {
+  const bar = $("#pdf-find-bar");
+  const input = $("#pdf-find-input");
+  if (!bar || !input) return;
+  syncReaderFloatTop();
+  bar.hidden = false;
+  $('[data-action="pdf-find"]')?.classList.add("is-on");
+  if (prefill) input.value = prefill;
+  input.focus();
+  input.select();
+  if (input.value.trim()) runPdfFind(input.value, { jump: true });
+}
+
+function closePdfFindBar() {
+  const bar = $("#pdf-find-bar");
+  if (!bar || bar.hidden) return;
+  clearTimeout(pdfFindTimer);
+  bar.hidden = true;
+  $('[data-action="pdf-find"]')?.classList.remove("is-on");
+  const pane = activePdfPane();
+  if (pane?._pdf) PdfView.clearSearch(pane);
+  const count = $("#pdf-find-count");
+  if (count) count.textContent = "";
+}
+
+async function runPdfFind(query, opts = {}) {
+  const pane = activePdfPane();
+  const count = $("#pdf-find-count");
+  if (!pane?._pdf) return;
+  const clean = String(query || "").trim();
+  if (!clean) {
+    PdfView.clearSearch(pane);
+    if (count) count.textContent = "";
+    return;
+  }
+  if (count) count.textContent = "查找中…";
+  const res = await PdfView.search(pane, clean, { caseSensitive: pdfFindCaseSensitive, jump: opts.jump !== false });
+  if (!res || !$("#pdf-find-bar") || $("#pdf-find-bar").hidden) return;
+  if (count) {
+    count.textContent = res.total ? `${res.current} / ${res.total}` : "无匹配";
+    count.classList.toggle("is-empty", !res.total);
+  }
+}
+
+function stepPdfFind(delta) {
+  const pane = activePdfPane();
+  if (!pane?._pdf) return;
+  const input = $("#pdf-find-input");
+  if (!pane._pdf.search && input?.value.trim()) {
+    runPdfFind(input.value, { jump: true });
+    return;
+  }
+  const res = PdfView.stepSearch(pane, delta);
+  const count = $("#pdf-find-count");
+  if (count && res) {
+    count.textContent = res.total ? `${res.current} / ${res.total}` : "无匹配";
+    count.classList.toggle("is-empty", !res.total);
+  }
+}
+
+function bindReaderNavControls() {
+  const pageInput = $("#pdf-page-input");
+  if (pageInput) {
+    const commitPage = () => {
+      const pane = activePdfPane();
+      const info = PdfView.pageInfo(pane);
+      if (!info.total) return;
+      const num = parseInt(pageInput.value, 10);
+      if (Number.isFinite(num) && num >= 1 && num <= info.total) {
+        PdfView.scrollToPage(pane, num);
+        pageInput.value = String(num);
+      } else {
+        pageInput.value = String(info.current || 1);
+      }
+    };
+    pageInput.addEventListener("keydown", (e) => {
+      if (e.key === "Enter") { e.preventDefault(); commitPage(); pageInput.blur(); }
+      else if (e.key === "Escape") { pageInput.value = String(PdfView.pageInfo(activePdfPane()).current || 1); pageInput.blur(); }
+    });
+    pageInput.addEventListener("blur", commitPage);
+    pageInput.addEventListener("focus", () => pageInput.select());
+  }
+
+  const tocBody = $("#pdf-toc-body");
+  if (tocBody) {
+    tocBody.addEventListener("click", async (e) => {
+      const btn = e.target.closest("[data-toc-idx]");
+      if (!btn) return;
+      const node = pdfTocNodes[Number(btn.dataset.tocIdx)];
+      const pane = activePdfPane();
+      if (!node || !pane?._pdf) return;
+      if (node.dest) {
+        const ok = await PdfView.jumpToDestination(pane, node.dest);
+        if (!ok && node.page) PdfView.scrollToPage(pane, node.page, { yRatio: node.yRatio || 0 });
+      } else if (node.page) {
+        PdfView.scrollToPage(pane, node.page, { yRatio: node.yRatio || 0 });
+      }
+      tocBody.querySelectorAll(".pdf-toc-btn.active").forEach((el) => el.classList.remove("active"));
+      btn.classList.add("active");
+    });
+  }
+
+  const findInput = $("#pdf-find-input");
+  if (findInput) {
+    findInput.addEventListener("input", () => {
+      clearTimeout(pdfFindTimer);
+      pdfFindTimer = setTimeout(() => runPdfFind(findInput.value, { jump: true }), 180);
+    });
+    findInput.addEventListener("keydown", (e) => {
+      if (e.key === "Enter") {
+        e.preventDefault();
+        clearTimeout(pdfFindTimer);
+        const pane = activePdfPane();
+        if (pane?._pdf?.search?.query === findInput.value.trim()) stepPdfFind(e.shiftKey ? -1 : 1);
+        else runPdfFind(findInput.value, { jump: true });
+      } else if (e.key === "Escape") {
+        e.preventDefault();
+        closePdfFindBar();
+      }
+    });
+  }
+
+  const caseBtn = $("#pdf-find-case");
+  if (caseBtn) {
+    caseBtn.classList.toggle("is-on", pdfFindCaseSensitive);
+    caseBtn.setAttribute("aria-pressed", String(pdfFindCaseSensitive));
+    caseBtn.addEventListener("click", () => {
+      pdfFindCaseSensitive = !pdfFindCaseSensitive;
+      caseBtn.classList.toggle("is-on", pdfFindCaseSensitive);
+      caseBtn.setAttribute("aria-pressed", String(pdfFindCaseSensitive));
+      const q = $("#pdf-find-input")?.value || "";
+      if (q.trim()) runPdfFind(q, { jump: true });
+    });
+  }
 }
 
 /* ---------------- 阅读器缩放 ---------------- */
@@ -2609,6 +2846,7 @@ async function submitTranslation(paperId) {
     state.liveTasks = [task, ...state.liveTasks.filter(t => t.id !== task.id)];
     if (task.status === "failed") toast(task.note || "发起翻译失败", "err");
     await pollTasks();
+    wakeTaskPoll();
     if (state.route.view === "tasks") renderTasks();
   } catch (e) {
     toast(e.message || "发起翻译失败", "err");
@@ -2629,6 +2867,7 @@ async function cancelTranslation(taskId) {
       state.liveTasks = state.liveTasks.map(t => t.id === task.id ? task : t);
       toast(task.status === "cancelled" ? "已取消翻译" : "任务已结束");
       await pollTasks();
+      wakeTaskPoll();
     } else {
       const task = state.db.tasks.find(t => t.id === taskId);
       if (task && ["queued", "running"].includes(task.status)) {
@@ -2897,6 +3136,9 @@ function renderSettings() {
         </div>
         <div class="switch-row">
           <label class="switch"><input type="checkbox" id="set-body-only" ${s.bodyOnly !== false ? "checked" : ""}><span class="switch-track"></span><span class="switch-label">不翻译参考文献和附录</span></label>
+        </div>
+        <div class="switch-row">
+          <label class="switch"><input type="checkbox" id="set-context-enhance" ${s.contextEnhance !== false ? "checked" : ""}><span class="switch-track"></span><span class="switch-label">全文语境与专业术语增强（OpenAI 兼容 API：先通读论文再逐段精准注入）</span></label>
         </div>
         <div class="switch-row">
           <label class="switch"><input type="checkbox" id="set-dual" ${s.dualDefault ? "checked" : ""}><span class="switch-track"></span><span class="switch-label">翻译完成后默认进入左右对照模式</span></label>
@@ -3420,7 +3662,7 @@ function render(opts = {}) {
   } else {
     syncSidebarActive();
   }
-  if (state.route.view === "tasks") renderTasks();
+  if (state.route.view === "tasks") { renderTasks(); wakeTaskPoll(); }
   else if (state.route.view === "settings") renderSettings();
   else renderLibrary();
   renderTabStrip();
@@ -3714,6 +3956,17 @@ document.addEventListener("click", (e) => {
 
     /* 阅读器 */
     case "mode": state.reader.mode = id; renderReader(state.route.id); break;
+    case "pdf-toc": togglePdfToc(); break;
+    case "pdf-toc-close": togglePdfToc(false); break;
+    case "pdf-find": {
+      const bar = $("#pdf-find-bar");
+      if (bar && !bar.hidden) closePdfFindBar();
+      else openPdfFindBar();
+      break;
+    }
+    case "pdf-find-prev": stepPdfFind(-1); break;
+    case "pdf-find-next": stepPdfFind(1); break;
+    case "pdf-find-close": closePdfFindBar(); break;
     case "zoom": {
       zoomStep(Number(id) > 0 ? 1 : -1);
       break;
@@ -4342,6 +4595,7 @@ document.addEventListener("click", (e) => {
       if ($("#set-engine-url")) s.engineURL = $("#set-engine-url").value;
       if ($("#set-target")) s.target = $("#set-target").value;
       if ($("#set-body-only")) s.bodyOnly = $("#set-body-only").checked;
+      if ($("#set-context-enhance")) s.contextEnhance = $("#set-context-enhance").checked;
       if ($("#set-dual")) s.dualDefault = $("#set-dual").checked;
       if ($("#set-formula")) s.formulaProtect = $("#set-formula").checked;
       // 网页 AI 配置
@@ -4375,6 +4629,7 @@ document.addEventListener("click", (e) => {
           model: s.model || "",
           target_lang: "zh",
           body_only: s.bodyOnly !== false,
+          context_enhance: s.contextEnhance !== false,
           web_ai_url: s.webAiURL || "",
           web_ai_sites: s.webAiSites || [],
           // 内嵌方式固定为「嵌入我的浏览器」：设置页已去掉这个选项（只剩这一种实现）
@@ -4527,6 +4782,7 @@ function closeAnnotationEditor({ save = true } = {}) {
   const pop = $("#annot-pop");
   if (!pop) return;
   clearTimeout(pop._saveTimer);
+  pop._unbindScroll?.();
   if (save && pop._dirty) {
     rememberAnnotationDraft(pop);
     saveAnnotationComment(pop._pane, pop.dataset.annotId, { silent:true, close:false, pop });
@@ -4813,39 +5069,82 @@ function scrollToAnnotation(pane, ann) {
 }
 
 let pendingNoteReference = null;
+function compactRects(rects) {
+  const round3 = (n) => Math.round(n * 1000) / 1000;
+  return (Array.isArray(rects) ? rects : [])
+    .filter((r) => [r?.x, r?.y, r?.w, r?.h].every((n) => Number.isFinite(n) && n >= 0 && n <= 1))
+    .slice(0, 6)
+    .map((r) => [round3(r.x), round3(r.y), round3(r.w), round3(r.h)]);
+}
+function expandReferenceRects(reference, pane) {
+  if (reference.ann && pane) {
+    const existing = PdfAnnot.get(pane, reference.ann);
+    if (existing?.rects?.length) return existing.rects;
+  }
+  if (Array.isArray(reference.r)) {
+    return reference.r
+      .filter((item) => Array.isArray(item) && item.length === 4 && item.every((n) => Number.isFinite(n) && n >= 0 && n <= 1))
+      .map(([x, y, w, h]) => ({ x, y, w, h }));
+  }
+  if (Array.isArray(reference.rects)) {
+    return reference.rects
+      .slice(0, 200)
+      .filter((r) => [r?.x, r?.y, r?.w, r?.h].every((n) => Number.isFinite(n) && n >= 0 && n <= 1));
+  }
+  return [];
+}
 function noteReferenceLink(paperId, annotation) {
-  const data={paper:paperId,view:annotation.view,page:annotation.page || 1,rects:annotation.rects || []};
-  const label=({en:'原文',zh:'译文',dual2:'双语对照'})[data.view] || '原文';
-  return `[${label} · 第 ${data.page} 页](?lithub-ref=${encodeURIComponent(JSON.stringify(data))})`;
+  const view = annotation.view || "en";
+  const page = annotation.page || 1;
+  // 有持久化批注 ID 时只存短 ID，避免超长坐标 JSON 污染 Markdown；临时摘录使用 3 位小数紧凑数组。
+  const data = annotation.id
+    ? { paper: paperId, view, page, ann: annotation.id }
+    : { paper: paperId, view, page, r: compactRects(annotation.rects) };
+  const label = ({ en: "原文", zh: "译文", dual2: "双语对照" })[view] || "原文";
+  return `[${label} · 第 ${page} 页](?lithub-ref=${encodeURIComponent(JSON.stringify(data))})`;
 }
 function openNoteReference(reference) {
-  const paper=paperById(reference.paper);
-  if (!paper || !['en','zh','dual2'].includes(reference.view) || !Number.isInteger(reference.page) || reference.page<1) {
-    toast('引用的文献或阅读版本无效','err'); return;
+  const paper = paperById(reference.paper);
+  if (!paper || !["en", "zh", "dual2"].includes(reference.view) || !Number.isInteger(reference.page) || reference.page < 1) {
+    toast("引用的文献或阅读版本无效", "err"); return;
   }
-  if ((reference.view==='zh' && !paper.zhUrl) || (reference.view==='dual2' && !paper.compareUrl && !paper.zhUrl)) {
-    toast('引用对应的译文或双语文件暂不可用','err'); return;
+  if ((reference.view === "zh" && !paper.zhUrl) || (reference.view === "dual2" && !paper.compareUrl && !paper.zhUrl)) {
+    toast("引用对应的译文或双语文件暂不可用", "err"); return;
   }
   flushNoteEditor();
-  pendingNoteReference=reference;
-  readerSession(paper.id).mode=reference.view;
-  if (state.route.view==='reader' && state.route.id===paper.id) renderReader(paper.id);
-  else openTab('paper',paper.id);
+  pendingNoteReference = reference;
+  // 同文献且同阅读版本已打开：原地平滑定位，不再销毁重载整个 PDF 文档。
+  if (state.route.view === "reader" && state.route.id === paper.id && state.reader.mode === reference.view) {
+    const pane = activePdfPane();
+    if (pane?._pdf && PdfAnnot.viewFor(pane) === reference.view) {
+      applyNoteReference(paper, pane);
+      return;
+    }
+  }
+  readerSession(paper.id).mode = reference.view;
+  if (state.route.view === "reader" && state.route.id === paper.id) renderReader(paper.id);
+  else openTab("paper", paper.id);
 }
-function applyNoteReference(paper,pane) {
-  const reference=pendingNoteReference;
-  if (!reference || reference.paper!==paper.id || reference.view!==PdfAnnot.viewFor(pane)) return;
-  pendingNoteReference=null;
-  const page=pane._pdf?.metas?.[reference.page-1]?.sides?.find(s=>s.div)?.div;
-  if (!page) { toast('引用页码已超出当前文件范围','err'); return; }
-  page.scrollIntoView({block:'center'});
-  const rects=Array.isArray(reference.rects)?reference.rects.slice(0,200):[];
+function applyNoteReference(paper, pane) {
+  const reference = pendingNoteReference;
+  if (!reference || reference.paper !== paper.id || reference.view !== PdfAnnot.viewFor(pane)) return;
+  pendingNoteReference = null;
+  const page = pane._pdf?.metas?.[reference.page - 1]?.sides?.find((s) => s.div)?.div;
+  if (!page) { toast("引用页码已超出当前文件范围", "err"); return; }
+  PdfView.scrollToPage(pane, reference.page, { offsetTop: 32 });
+  const rects = expandReferenceRects(reference, pane);
+  if (reference.ann) {
+    PdfAnnot.select(pane, reference.ann);
+    clearTimeout(applyNoteReference._t);
+    applyNoteReference._t = setTimeout(() => { if (pane._pdf) PdfAnnot.select(pane, null); }, 2600);
+  }
   for (const r of rects) {
-    if (![r.x,r.y,r.w,r.h].every(n=>Number.isFinite(n)&&n>=0&&n<=1)) continue;
-    const flash=document.createElement('span'); flash.className='note-reference-flash';
-    Object.assign(flash.style,{left:`${r.x*100}%`,top:`${r.y*100}%`,width:`${r.w*100}%`,height:`${r.h*100}%`});
-    page.appendChild(flash); setTimeout(()=>flash.remove(),3000);
-    if (r===rects[0]) flash.scrollIntoView({block:'center'});
+    const flash = document.createElement("span");
+    flash.className = "note-reference-flash";
+    Object.assign(flash.style, { left: `${r.x * 100}%`, top: `${r.y * 100}%`, width: `${r.w * 100}%`, height: `${r.h * 100}%` });
+    page.appendChild(flash);
+    setTimeout(() => flash.remove(), 3000);
+    if (r === rects[0]) flash.scrollIntoView({ block: "center" });
   }
 }
 document.addEventListener('click', e=>{
@@ -4869,11 +5168,10 @@ async function insertSelectionInNote() {
     await mountNotePanel(paper);
   }
   if (noteState.paperId!==paper.id || !noteState.ready) return;
-  // An excerpt is appended so opening the panel never inserts into an arbitrary restored selection.
-  const content=NoteEditor.getValue()+markdown;
+  // 使用 Muya 增量追加以保留原撤销栈和在途图片上传，同时始终追加到末尾不误插旧光标。
   if (noteState.mode==='read') { noteState.mode='live'; layoutNoteMode(); }
-  NoteEditor.setValue(content); markNoteDirty();
-  NoteEditor.focusEnd();
+  await NoteEditor.appendValue(markdown);
+  markNoteDirty();
 }
 
 /* 汇总当前阅读版本，保留每条摘录的版本、页码与选区定位。 */
@@ -4937,26 +5235,36 @@ async function createAnnotation(kind, color) {
     return;
   }
 
-  const payload = {
-    view: PdfAnnot.viewFor(pane),
-    kind,
-    page: sel.pageIndex + 1,
-    rects: sel.rects,
-    text: sel.text.slice(0, 2000),
-    color: color || "yellow",
-    comment: "",
-  };
+  const segments = Array.isArray(sel.pages) && sel.pages.length
+    ? sel.pages
+    : [{ pageIndex: sel.pageIndex, rects: sel.rects }];
+  const view = PdfAnnot.viewFor(pane);
   try {
-    const ann = await LithubAPI.createAnnotation(p.id, payload);
-    annotListRevision++;
-    PdfAnnot.add(pane, ann);
+    const created = [];
+    for (let i = 0; i < segments.length; i++) {
+      const seg = segments[i];
+      const payload = {
+        view,
+        kind: i === 0 ? kind : (kind === "note" ? "underline" : kind),
+        page: seg.pageIndex + 1,
+        rects: seg.rects,
+        text: i === 0 ? sel.text.slice(0, 2000) : `（续第 ${segments[0].pageIndex + 1} 页）`,
+        color: color || "yellow",
+        comment: "",
+      };
+      const ann = await LithubAPI.createAnnotation(p.id, payload);
+      annotListRevision++;
+      PdfAnnot.add(pane, ann);
+      created.push(ann);
+    }
     const stillCurrent = state.route.id === p.id && activePdfPane() === pane;
     if (stillCurrent) window.getSelection()?.removeAllRanges();
-    if (kind === "note" && stillCurrent) {
+    if (kind === "note" && stillCurrent && created[0]) {
       // 批注：立刻弹出输入框写备注
-      openAnnotationEditor(pane, ann, "edit");
+      openAnnotationEditor(pane, created[0], "edit");
     } else {
-      toast(kind === "underline" ? "已添加划线" : "已高亮选中内容");
+      const suffix = segments.length > 1 ? `（跨 ${segments.length} 页）` : "";
+      toast((kind === "underline" ? "已添加划线" : "已高亮选中内容") + suffix);
     }
     // 侧栏列表若开着，实时刷新
     refreshAnnotationList(p);
@@ -4985,6 +5293,7 @@ function openMarkControls(pane, ann, paperId) {
   $$('.annot-item').forEach(el=>el.classList.toggle('is-active',el.dataset.id===ann.id));
   document.querySelector(`.annot-item[data-id="${CSS.escape(ann.id)}"]`)?.scrollIntoView({block:'nearest'});
   positionAnnotPopNearSelection(pop,pane,ann);
+  bindAnnotPopScroll(pop,pane,ann);
   pop.querySelectorAll('[data-mark-color]').forEach(button=>button.addEventListener('click',async()=>{
     if (!LithubAPI.live) { toast('请连接本地服务后修改颜色','err'); return; }
     const color = button.dataset.markColor;
@@ -5055,6 +5364,7 @@ function openAnnotationEditor(pane, ann, mode = "view") {
     $$(".annot-item").forEach(el => el.classList.toggle("is-active", el.dataset.id === cur.id));
     document.querySelector(`.annot-item[data-id="${CSS.escape(cur.id)}"]`)?.scrollIntoView({ block: "nearest" });
     positionAnnotPopNearSelection(pop, pane, cur);
+    bindAnnotPopScroll(pop, pane, cur);
     return;
   }
 
@@ -5120,6 +5430,7 @@ function openAnnotationEditor(pane, ann, mode = "view") {
   if (pop._dirty) pop._saveTimer = setTimeout(()=>saveAnnotationComment(pane,cur.id,{silent:true,close:false,pop}),800);
   // 定位到批注文字附近（下方优先，空间不足翻到上方）
   positionAnnotPopNearSelection(pop, pane, cur);
+  bindAnnotPopScroll(pop, pane, cur);
   // 支持按住气泡头部拖动；位置按批注 id 记住，重新打开时沿用
   makeAnnotPopDraggable(pop, pane, cur);
   resizeEditor();
@@ -5213,6 +5524,40 @@ function applyPopPos(pop, left, top, manual) {
     pop.classList.add("manually-placed");
     pop.classList.remove("anchor-left", "anchor-right", "anchor-below", "anchor-above");
   }
+}
+
+function bindAnnotPopScroll(pop, pane, ann) {
+  if (!pop || !pane) return;
+  let raf = 0;
+  const sync = () => {
+    raf = 0;
+    if (!pop.isConnected || !pane.isConnected) { cleanup(); return; }
+    if (pop.classList.contains("manually-placed")) return;
+    const pdf = pane._pdf;
+    const pageEl = pdf?.metas?.[(ann.page || 1) - 1]?.sides?.find((s) => s.div)?.div;
+    const rects = ann.rects || [];
+    if (!pageEl || !rects.length) return;
+    const pr = pageEl.getBoundingClientRect();
+    const paneRect = pane.getBoundingClientRect();
+    const first = rects.reduce((a, b) => (b.y < a.y ? b : a), rects[0]);
+    const last = rects.reduce((a, b) => (b.y > a.y || (b.y === a.y && b.x > a.x) ? b : a), rects[0]);
+    const anchorTop = pr.top + first.y * pr.height;
+    const anchorBottom = pr.top + (last.y + last.h) * pr.height;
+    const visible = anchorBottom >= paneRect.top && anchorTop <= paneRect.bottom;
+    pop.style.visibility = visible ? "" : "hidden";
+    if (!visible) return;
+    pop.classList.remove("anchor-left", "anchor-right", "anchor-below", "anchor-above");
+    positionAnnotPopNearSelection(pop, pane, ann);
+  };
+  const onScroll = () => { if (!raf) raf = requestAnimationFrame(sync); };
+  const cleanup = () => {
+    if (raf) { cancelAnimationFrame(raf); raf = 0; }
+    pane.removeEventListener("scroll", onScroll);
+    window.removeEventListener("resize", onScroll);
+  };
+  pane.addEventListener("scroll", onScroll, { passive: true });
+  window.addEventListener("resize", onScroll, { passive: true });
+  pop._unbindScroll = cleanup;
 }
 
 /* 把批注气泡放到对应文字附近。
@@ -5437,7 +5782,7 @@ document.addEventListener("mouseup", (e) => {
   if (state.route.view !== "reader") return;
   if (e.target.closest(".note-panel, .annot-pop")) return;
 
-  const isRealPdf = Boolean(e.target.closest(".pdf-page"));
+  const isRealPdf = Boolean(e.target.closest(".pdf-page, .pdf-flow"));
   const isMockPage = Boolean(e.target.closest(".page"));
 
   const sel = window.getSelection();
@@ -5608,10 +5953,26 @@ document.addEventListener("keydown", (e) => {
 /* 键盘快捷键 */
 document.addEventListener("keydown", (e) => {
   if (e.key === "Escape") {
+    const findBar = $("#pdf-find-bar");
+    if (findBar && !findBar.hidden) { closePdfFindBar(); return; }
+    const tocPanel = $("#pdf-toc-panel");
+    if (tocPanel && !tocPanel.hidden) { togglePdfToc(false); return; }
     closeAnnotationEditor();
     closeModal();
     document.getElementById("tag-pop")?.classList.add("hidden");
-    $("#sel-pop, #annot-pop") && $$(".sel-pop, .annot-pop").forEach((el) => el.remove());
+    $$(".sel-pop, .annot-pop").forEach((el) => el.remove());
+  }
+  // 阅读器内 Ctrl/Cmd + F 打开 PDF 页内查找（不抢占笔记编辑器焦点）
+  if (state.route.view === "reader" && (e.ctrlKey || e.metaKey) && !e.altKey && (e.key === "f" || e.key === "F")
+      && !e.target.closest("#note-panel, .muya-ui")) {
+    const pane = activePdfPane();
+    if (pane?._pdf) {
+      e.preventDefault();
+      const selText = window.getSelection?.()?.toString().trim() || "";
+      const prefill = selText && selText.length <= 80 && !selText.includes("\n") && e.target.closest?.(".pane") ? selText : "";
+      openPdfFindBar(prefill);
+      return;
+    }
   }
   if (e.key === "Enter" && e.target.id === "tag-input") {
     e.preventDefault();
@@ -5701,6 +6062,7 @@ function applyLiveSettings(cfg) {
   if (typeof cfg.temperature === 'number') s.temperature = cfg.temperature;
   // 翻译引擎：bing | openai（与设置页「翻译 → 引擎」对应）
   s.bodyOnly = cfg.body_only !== false;
+  s.contextEnhance = cfg.context_enhance !== false;
   if (cfg.service) s.engine = cfg.service === "openai" ? "openai" : "bing";
   // 每个服务商的 Key 掩码表
   if (cfg.keys && typeof cfg.keys === "object") {
@@ -5796,7 +6158,41 @@ async function loadLiveLibrary() {
   await loadLiveSettings();
 }
 
-let taskPollSequence = 0, appliedTaskPoll = 0;
+let taskPollSequence = 0, appliedTaskPoll = 0, taskPollTimer = null;
+function hasActiveLiveTasks() {
+  return state.liveTasks.some((t) => t.status === "running" || t.status === "queued");
+}
+function nextTaskPollDelay() {
+  if (!LithubAPI.live || document.hidden) return null;
+  if (hasActiveLiveTasks()) return 1200;
+  if (state.route.view === "tasks") return 10000;
+  return null;
+}
+function scheduleTaskPoll(delayOverride) {
+  clearTimeout(taskPollTimer);
+  taskPollTimer = null;
+  const delay = typeof delayOverride === "number" ? delayOverride : nextTaskPollDelay();
+  if (delay == null) return;
+  taskPollTimer = setTimeout(async () => {
+    taskPollTimer = null;
+    await pollTasks();
+    scheduleTaskPoll();
+  }, delay);
+}
+function wakeTaskPoll() {
+  if (!LithubAPI.live) return;
+  clearTimeout(taskPollTimer);
+  taskPollTimer = null;
+  pollTasks().finally(() => scheduleTaskPoll());
+}
+document.addEventListener("visibilitychange", () => {
+  if (document.hidden) {
+    clearTimeout(taskPollTimer);
+    taskPollTimer = null;
+  } else if (hasActiveLiveTasks() || state.route.view === "tasks") {
+    wakeTaskPoll();
+  }
+});
 async function pollTasks() {
   if (!LithubAPI.live) return;
   const sequence = ++taskPollSequence;
@@ -5898,5 +6294,5 @@ function initTitlebar() {
   }
   if (LithubAPI.live) await loadLiveLibrary();
   render();
-  setInterval(pollTasks, 1200);
+  if (LithubAPI.live) wakeTaskPoll();
 })();

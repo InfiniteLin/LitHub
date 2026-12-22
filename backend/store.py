@@ -37,6 +37,7 @@ DEFAULT_SETTINGS = {
     "temperature": 0.3,
     "target_lang": "zh",
     "body_only": True,
+    "context_enhance": True,
     # ---- 网页 AI（免 token 路线）：在系统浏览器里打开，沿用本机已登录的账号 ----
     "web_ai_url": "https://chat.deepseek.com/",   # 默认站点，可在设置里改
     "web_ai_sites": [],                            # 常用站点列表 [{name, url}]
@@ -157,7 +158,7 @@ class Store:
         self._note_storage = NoteStorage(DATA_DIR, program, self._db['library_id'], self._db['settings'].get('note_storage_dir'))
         self._db['notes'] = self._note_storage.load(self._db['notes'])
         self._db['settings']['note_storage_dir'] = str(self._note_storage.root.resolve())
-        self._flush()
+        self._flush(notes=True)
         if migrate_profiles(self._db["settings"]):
             self._flush()
         self._annotation_trash = {}
@@ -185,19 +186,58 @@ class Store:
         with _lock:
             return self._pdf_storage.change(self._db, directory or self._pdf_storage.default, self._flush)
 
-    def _flush(self):
-        self._note_storage.save(self._db['notes'])
+    def _flush(self, *, notes: bool = False):
+        if notes:
+            self._note_storage.save(self._db['notes'])
         _save({k: v for k, v in self._db.items() if k != 'notes'})
 
     @property
     def note_images_dir(self):
         return self._note_storage.images
 
+    def cleanup_orphan_note_images(self, *, min_age_seconds: float = 3600.0) -> int:
+        """回收未被任何笔记（含 60s 撤销回收站）引用且超过安全时长的孤儿笔记图片。"""
+        import re
+
+        pattern = re.compile(r"/api/notes/image/([a-f0-9]{32}\.[a-z0-9]+)", re.I)
+        file_pattern = re.compile(r"^[a-f0-9]{32}\.(png|jpg|jpeg|gif|webp|svg)$", re.I)
+        referenced: set[str] = set()
+        with _lock:
+            for note_list in self._db["notes"].values():
+                for note in note_list:
+                    content = note.get("content") or ""
+                    for m in pattern.finditer(content):
+                        referenced.add(m.group(1).lower())
+            for _, trashed in self._note_trash.values():
+                content = trashed.get("content") or ""
+                for m in pattern.finditer(content):
+                    referenced.add(m.group(1).lower())
+            images_dir = self.note_images_dir
+
+        if not images_dir.is_dir():
+            return 0
+        now = time.time()
+        removed = 0
+        for path in images_dir.iterdir():
+            if not path.is_file() or not file_pattern.match(path.name):
+                continue
+            if path.name.lower() in referenced:
+                continue
+            try:
+                if min_age_seconds > 0 and (now - path.stat().st_mtime) < min_age_seconds:
+                    continue
+                path.unlink(missing_ok=True)
+                removed += 1
+            except OSError:
+                continue
+        return removed
+
     # ---------- papers ----------
     def list_papers(self):
         with _lock:
             items = sorted(self._db["papers"].values(), key=lambda p: p["added"], reverse=True)
-            return [dict(p, rating=p.get("rating", 0)) for p in items]
+            notes = self._db["notes"]
+            return [dict(p, rating=p.get("rating", 0), note_count=len(notes.get(p["id"], ()))) for p in items]
 
     def get_paper(self, pid):
         with _lock:
@@ -254,10 +294,13 @@ class Store:
             if not p:
                 return False
             translated_file = p.get("translated_file")
+            translated_dual_file = p.get("translated_dual_file")
             self._db["tasks"] = {k: t for k, t in self._db["tasks"].items() if t.get("paper_id") != pid}
-            self._db["notes"].pop(pid, None)
+            had_notes = self._db["notes"].pop(pid, None) is not None
             self._db["annotations"].pop(pid, None)
-            self._flush()
+            self._note_trash = {k: v for k, v in self._note_trash.items() if k[0] != pid}
+            self._annotation_trash = {k: v for k, v in self._annotation_trash.items() if k[0] != pid}
+            self._flush(notes=had_notes)
             try:
                 (self.files_dir / f"{pid}.pdf").unlink(missing_ok=True)
             except Exception:
@@ -266,11 +309,12 @@ class Store:
                 (DATA_DIR / "covers" / f"{pid}.jpg").unlink(missing_ok=True)
             except Exception:
                 pass
-            if translated_file:
-                try:
-                    Path(translated_file).unlink(missing_ok=True)
-                except Exception:
-                    pass
+            for artifact in (translated_file, translated_dual_file):
+                if artifact:
+                    try:
+                        Path(artifact).unlink(missing_ok=True)
+                    except Exception:
+                        pass
             shutil.rmtree(self.output_dir / pid, ignore_errors=True)
             return True
 
@@ -350,6 +394,14 @@ class Store:
             task["retranslate"] = True
         with _lock:
             self._db["tasks"][task["id"]] = task
+            # 裁剪过旧的已完成历史任务，防止 tasks 字典无限膨胀
+            finished = sorted(
+                (t for t in self._db["tasks"].values() if t.get("status") not in ("running", "queued")),
+                key=lambda item: item.get("created", 0),
+                reverse=True,
+            )
+            for stale in finished[200:]:
+                self._db["tasks"].pop(stale["id"], None)
             self._flush()
         return dict(task)
 
@@ -358,13 +410,19 @@ class Store:
             t = self._db["tasks"].get(tid)
             return dict(t) if t else None
 
-    def update_task(self, tid, **fields):
+    def update_task(self, tid, *, persist: bool | None = None, **fields):
         with _lock:
             t = self._db["tasks"].get(tid)
             if not t:
                 return
+            prev_status = t.get("status")
             t.update(fields)
-            self._flush()
+            if persist is None:
+                # 仅刷新瞬时进度/阶段文案且未发生状态跃迁时留在内存，避免每 0.4s 全量写盘
+                transient_only = set(fields).issubset({"progress", "note"})
+                persist = (t.get("status") != prev_status) or (not transient_only)
+            if persist:
+                self._flush()
 
     def list_tasks(self, limit=50):
         with _lock:
@@ -490,7 +548,7 @@ class Store:
         }
         with _lock:
             self._db["notes"].setdefault(paper_id, []).append(note)
-            self._flush()
+            self._flush(notes=True)
         return dict(note)
 
     def update_note(self, paper_id, note_id, **fields):
@@ -505,7 +563,7 @@ class Store:
                 if fields.get("pinned") is not None:
                     n["pinned"] = bool(fields["pinned"])
                 n["updated"] = datetime.now().isoformat(timespec="seconds")
-                self._flush()
+                self._flush(notes=True)
                 return dict(n)
         return None
 
@@ -522,7 +580,7 @@ class Store:
                     items.pop(i)
                     if not items:
                         self._db["notes"].pop(paper_id, None)
-                    self._flush()
+                    self._flush(notes=True)
                     return True
         return False
 
@@ -535,7 +593,7 @@ class Store:
             if any(n["id"] == note_id for n in notes):
                 return None
             notes.append(dict(item[1]))
-            self._flush()
+            self._flush(notes=True)
             self._note_trash.pop((paper_id, note_id), None)
             return dict(item[1])
 

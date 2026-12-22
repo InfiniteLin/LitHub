@@ -22,8 +22,8 @@ from fastapi.responses import FileResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 from pypdf import PdfReader
-from paper_title import clean_title, detect_title
-from paper_authors import detect_authors
+from paper_title import clean_title, detect_title, detect_title_from_doc
+from paper_authors import detect_authors, detect_authors_from_doc
 from note_export import export_note, export_name
 
 from store import store
@@ -38,7 +38,7 @@ try:
 except Exception:  # 非 Windows / 缺依赖时不影响其它接口
     browser_embed = None
 
-SERVICE_VERSION = "0.4.6"
+SERVICE_VERSION = "0.4.7"
 
 
 @contextlib.asynccontextmanager
@@ -52,6 +52,12 @@ async def lifespan(_app: FastAPI):
             print(f"[main] 全文索引就绪：{n} 篇", flush=True)
         except Exception as exc:
             print(f"[main] 全文索引重建失败：{exc}", flush=True)
+        try:
+            removed = store.cleanup_orphan_note_images()
+            if removed:
+                print(f"[main] 已回收孤儿笔记图片：{removed} 张", flush=True)
+        except Exception:
+            pass
 
     threading.Thread(target=_rebuild, daemon=True).start()
     yield
@@ -90,16 +96,67 @@ def health():
 
 @app.get("/api/papers")
 def papers():
-    # 附带笔记数量，前端列表/附件树可直接展示，避免逐篇再请求
-    items = store.list_papers()
-    for p in items:
-        p["note_count"] = len(store.list_notes(p["id"]))
-    return items
+    # store.list_papers 已持锁附带 note_count，避免 N+1 锁和重复排序
+    return store.list_papers()
+
+
+def _parse_and_store_pdf(data: bytes, filename: str, cat: str, auto_title: bool):
+    """在工作线程内一次性解析 PDF（页数/标题/作者/全文）并入库，避免重复打开 5 次。"""
+    import fitz
+
+    digest = hashlib.sha256(data).hexdigest()
+    existing = store.find_paper_by_hash(digest)
+    if existing:
+        raise HTTPException(409, f"该文件已导入过：《{existing['title']}》")
+
+    tmp_path = None
+    try:
+        with tempfile.NamedTemporaryFile(suffix=".pdf", delete=False) as tmp:
+            tmp.write(data)
+            tmp_path = Path(tmp.name)
+
+        try:
+            with fitz.open(str(tmp_path)) as doc:
+                if not getattr(doc, "is_pdf", True) and len(doc) == 0:
+                    raise ValueError("not a valid pdf")
+                pages = len(doc)
+                if pages <= 0:
+                    raise ValueError("empty pdf")
+                first_dict = doc[0].get_text("dict")
+                title = detect_title_from_doc(doc, filename, first_page_dict=first_dict) if auto_title else None
+                authors = detect_authors_from_doc(doc, filename, first_page_dict=first_dict)
+                extracted_text = search_index.extract_text_from_doc(doc)
+        except HTTPException:
+            raise
+        except Exception:
+            # 个别边缘 PDF 兜底用 pypdf 验证
+            try:
+                reader = PdfReader(str(tmp_path))
+                pages = len(reader.pages)
+                if pages <= 0:
+                    raise ValueError("empty pdf")
+            except Exception:
+                raise HTTPException(400, "无法解析的 PDF 文件")
+            title = detect_title(tmp_path, filename) if auto_title else None
+            authors = detect_authors(tmp_path, filename)
+            extracted_text = None
+
+        paper = store.add_paper(tmp_path, filename, pages, title, digest, cat, authors=authors)
+    finally:
+        if tmp_path:
+            tmp_path.unlink(missing_ok=True)
+
+    try:
+        search_index.index_paper(paper["id"], store.paper_file(paper["id"]), "en", text=extracted_text)
+    except Exception:
+        pass
+    return paper
 
 
 @app.post("/api/import")
 async def import_pdf(file: UploadFile = File(...), cat: str = Form("local"), auto_title: bool = Form(True)):
-    if not (file.filename or "").lower().endswith(".pdf"):
+    filename = file.filename or ""
+    if not filename.lower().endswith(".pdf"):
         raise HTTPException(400, "仅支持 PDF 文件")
     data = await file.read()
     if not data:
@@ -109,46 +166,28 @@ async def import_pdf(file: UploadFile = File(...), cat: str = Form("local"), aut
     if cat != "local" and not any(c["id"] == cat for c in store.list_categories()):
         cat = "local"
 
-    digest = hashlib.sha256(data).hexdigest()
-    existing = store.find_paper_by_hash(digest)
-    if existing:
-        raise HTTPException(409, f"该文件已导入过：《{existing['title']}》")
+    return await asyncio.to_thread(_parse_and_store_pdf, data, filename, cat, auto_title)
 
-    with tempfile.NamedTemporaryFile(suffix=".pdf", delete=False) as tmp:
-        tmp.write(data)
-        tmp_path = Path(tmp.name)
 
-    try:
-        reader = PdfReader(str(tmp_path))
-        pages = len(reader.pages)
-    except Exception:
-        tmp_path.unlink(missing_ok=True)
-        raise HTTPException(400, "无法解析的 PDF 文件")
+_artifact_locks: dict[str, threading.Lock] = {}
+_artifact_locks_guard = threading.Lock()
 
-    try:
-        title = await asyncio.to_thread(detect_title, tmp_path, file.filename) if auto_title else None
-        authors = await asyncio.to_thread(detect_authors, tmp_path, file.filename)
-        paper = store.add_paper(tmp_path, file.filename, pages, title, digest, cat, authors=authors)
-    finally:
-        tmp_path.unlink(missing_ok=True)
-    # 全文索引：提取旁车 txt 并入 FTS（翻译完成后中文译文会在重建时补充索引）
-    try:
-        await asyncio.to_thread(search_index.index_paper, paper["id"], store.paper_file(paper["id"]), "en")
-    except Exception:
-        pass
-    return paper
+
+def _artifact_lock(key: str) -> threading.Lock:
+    with _artifact_locks_guard:
+        lock = _artifact_locks.get(key)
+        if lock is None:
+            lock = threading.Lock()
+            _artifact_locks[key] = lock
+        return lock
 
 
 def _out_artifact(pid: str, kind: str) -> Path | None:
-    """在产物目录里找指定类型的 pdf2zh 输出（mono 译文 / dual 双联）。
-
-    扫描版等场景下 pdf2zh 可能产出的文件名与预期不同，因此：
-    先按 *<kind>*.pdf 匹配，再退化为「同目录下唯一的 pdf 且非该类型」的兜底。
-    """
+    """在产物目录（含任务子目录）里找指定类型的 pdf2zh 输出（mono 译文 / dual 双联）。"""
     d = store.output_dir / pid
     if not d.is_dir():
         return None
-    c = sorted(d.glob(f"*{kind}*.pdf"), key=lambda p: p.stat().st_mtime, reverse=True)
+    c = sorted(d.rglob(f"*{kind}*.pdf"), key=lambda p: p.stat().st_mtime, reverse=True)
     return c[0] if c else None
 
 
@@ -179,34 +218,38 @@ def build_compare_pdf(pid: str, en: Path, zh: Path) -> Path:
     out_dir.mkdir(parents=True, exist_ok=True)
     target = out_dir / f"{pid}-compare.pdf"
 
-    # 缓存有效性：比两份源文件都新
-    try:
-        if target.exists() and target.stat().st_mtime >= max(en.stat().st_mtime, zh.stat().st_mtime):
-            return target
-    except OSError:
-        pass
+    with _artifact_lock(f"compare:{pid}"):
+        # 缓存有效性：比两份源文件都新
+        try:
+            if target.exists() and target.stat().st_mtime >= max(en.stat().st_mtime, zh.stat().st_mtime):
+                return target
+        except OSError:
+            pass
 
-    src_en, src_zh = pymupdf.open(str(en)), pymupdf.open(str(zh))
-    try:
-        dual = pymupdf.open()
-        n = min(src_en.page_count, src_zh.page_count)
-        for i in range(n):
-            left, right = src_en[i], src_zh[i]
-            total_w = left.rect.width + right.rect.width
-            max_h = max(left.rect.height, right.rect.height)
-            page = dual.new_page(width=total_w, height=max_h)
-            page.show_pdf_page(pymupdf.Rect(0, 0, left.rect.width, max_h), src_en, i, keep_proportion=True)
-            page.show_pdf_page(pymupdf.Rect(left.rect.width, 0, total_w, max_h), src_zh, i, keep_proportion=True)
-        # 先写临时文件再替换，避免并发请求读到半成品。
-        # 实测：合成 22 页 74ms、保存 39ms；garbage=4/clean=True 在含重复对象时
-        # 会触发 MuPDF "object out of range" 错误，因此用保守且稳定的 garbage=3。
-        tmp = target.with_suffix(".pdf.tmp")
-        dual.save(str(tmp), garbage=3, deflate=True)
-        dual.close()
-        os.replace(tmp, target)
-    finally:
-        src_en.close()
-        src_zh.close()
+        src_en, src_zh = pymupdf.open(str(en)), pymupdf.open(str(zh))
+        tmp_path = None
+        try:
+            dual = pymupdf.open()
+            n = min(src_en.page_count, src_zh.page_count)
+            for i in range(n):
+                left, right = src_en[i], src_zh[i]
+                total_w = left.rect.width + right.rect.width
+                max_h = max(left.rect.height, right.rect.height)
+                page = dual.new_page(width=total_w, height=max_h)
+                page.show_pdf_page(pymupdf.Rect(0, 0, left.rect.width, max_h), src_en, i, keep_proportion=True)
+                page.show_pdf_page(pymupdf.Rect(left.rect.width, 0, total_w, max_h), src_zh, i, keep_proportion=True)
+            # 先写唯一临时文件再原子替换，避免并发请求读到半成品或 Windows 文件占用冲突。
+            with tempfile.NamedTemporaryFile(suffix=".pdf.tmp", dir=out_dir, delete=False) as tf:
+                tmp_path = Path(tf.name)
+            dual.save(str(tmp_path), garbage=3, deflate=True)
+            dual.close()
+            os.replace(tmp_path, target)
+            tmp_path = None
+        finally:
+            if tmp_path:
+                tmp_path.unlink(missing_ok=True)
+            src_en.close()
+            src_zh.close()
     return target
 
 
@@ -262,37 +305,46 @@ def paper_cover(pid: str):
     covers_dir.mkdir(parents=True, exist_ok=True)
     cover_file = covers_dir / f"{pid}.jpg"
 
-    try:
-        if cover_file.exists() and cover_file.stat().st_size > 0:
-            if cover_file.stat().st_mtime >= pdf_path.stat().st_mtime:
-                return FileResponse(
-                    cover_file,
-                    media_type="image/jpeg",
-                    headers={"Cache-Control": "public, max-age=86400"},
-                )
-    except Exception:
-        pass
+    with _artifact_lock(f"cover:{pid}"):
+        try:
+            if cover_file.exists() and cover_file.stat().st_size > 0:
+                if cover_file.stat().st_mtime >= pdf_path.stat().st_mtime:
+                    return FileResponse(
+                        cover_file,
+                        media_type="image/jpeg",
+                        headers={"Cache-Control": "public, max-age=86400"},
+                    )
+        except Exception:
+            pass
 
-    try:
-        import fitz
-        with fitz.open(str(pdf_path)) as doc:
-            if len(doc) == 0:
-                raise HTTPException(404, "PDF 内容为空")
-            page = doc[0]
-            rect = page.rect
-            scale = 480.0 / max(rect.width, 1.0)
-            mat = fitz.Matrix(scale, scale)
-            pix = page.get_pixmap(matrix=mat, alpha=False)
-            pix.save(str(cover_file))
-        return FileResponse(
-            cover_file,
-            media_type="image/jpeg",
-            headers={"Cache-Control": "public, max-age=86400"},
-        )
-    except HTTPException:
-        raise
-    except Exception as exc:
-        raise HTTPException(500, f"封面生成失败：{exc}")
+        tmp_path = None
+        try:
+            import fitz
+            with fitz.open(str(pdf_path)) as doc:
+                if len(doc) == 0:
+                    raise HTTPException(404, "PDF 内容为空")
+                page = doc[0]
+                rect = page.rect
+                scale = 480.0 / max(rect.width, 1.0)
+                mat = fitz.Matrix(scale, scale)
+                pix = page.get_pixmap(matrix=mat, alpha=False)
+                with tempfile.NamedTemporaryFile(suffix=".jpg.tmp", dir=covers_dir, delete=False) as tf:
+                    tmp_path = Path(tf.name)
+                pix.save(str(tmp_path), output="jpeg")
+                os.replace(tmp_path, cover_file)
+                tmp_path = None
+            return FileResponse(
+                cover_file,
+                media_type="image/jpeg",
+                headers={"Cache-Control": "public, max-age=86400"},
+            )
+        except HTTPException:
+            raise
+        except Exception as exc:
+            raise HTTPException(500, f"封面生成失败：{exc}")
+        finally:
+            if tmp_path:
+                tmp_path.unlink(missing_ok=True)
 
 
 class PaperUpdateBody(BaseModel):
@@ -627,6 +679,7 @@ class SettingsBody(BaseModel):
     temperature: float | None = None
     target_lang: str | None = None
     body_only: bool | None = None
+    context_enhance: bool | None = None
     web_ai_url: str | None = None
     web_ai_sites: list[dict] | None = None
     web_ai_export: str | None = None
@@ -797,10 +850,32 @@ def _clean_pdf_text(raw: str) -> str:
 
 def _extract_text_clean(pdf_path: Path, max_pages: int = 0, max_chars: int = 0) -> str:
     """导出给网页 AI 用的全文抽取：默认不设页数/字数上限（0 = 不限），
-    但会做 _clean_pdf_text 去噪，避免碎行浪费 token。"""
+    优先使用 PyMuPDF 提取并做 _clean_pdf_text 去噪，避免碎行浪费 token。"""
+    limit_pages = max(0, int(max_pages or 0))
+    limit_chars = max(0, int(max_chars or 0))
+    try:
+        import fitz
+
+        with fitz.open(str(pdf_path)) as doc:
+            total_pages = len(doc) if not limit_pages else min(len(doc), limit_pages)
+            parts, total = [], 0
+            for idx in range(total_pages):
+                t = (doc[idx].get_text("text") or "").strip()
+                if not t:
+                    continue
+                parts.append(t)
+                total += len(t)
+                if limit_chars and total >= limit_chars:
+                    break
+        joined = "\n".join(parts)
+        if limit_chars:
+            joined = joined[:limit_chars]
+        return _clean_pdf_text(joined)
+    except Exception:
+        pass
     try:
         reader = PdfReader(str(pdf_path))
-        pages = reader.pages if not max_pages else reader.pages[:max_pages]
+        pages = reader.pages if not limit_pages else reader.pages[:limit_pages]
         parts, total = [], 0
         for page in pages:
             t = (page.extract_text() or "").strip()
@@ -808,11 +883,11 @@ def _extract_text_clean(pdf_path: Path, max_pages: int = 0, max_chars: int = 0) 
                 continue
             parts.append(t)
             total += len(t)
-            if max_chars and total >= max_chars:
+            if limit_chars and total >= limit_chars:
                 break
         joined = "\n".join(parts)
-        if max_chars:
-            joined = joined[:max_chars]
+        if limit_chars:
+            joined = joined[:limit_chars]
         return _clean_pdf_text(joined)
     except Exception:
         return ""

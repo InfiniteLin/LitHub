@@ -1,12 +1,15 @@
 """并行运行翻译任务，每个任务独立读取进度和管理引擎子进程。"""
 
 import os
+import shutil
 import signal
 import subprocess
 import threading
 import time
+from pathlib import Path
 
 import engine_progress
+import search_index
 from store import store
 from translation_plugin import manager as plugin_manager
 
@@ -40,15 +43,21 @@ def submit(paper_id: str, retranslate: bool = False) -> dict:
 
 def cancel_task(task_id: str) -> dict | None:
     """排队任务直接跳过；运行任务终止进程。终态保持幂等。"""
+    proc = None
     with _procs_lock:
         task = store.get_task(task_id)
         if not task or task["status"] not in _ACTIVE:
             return task
         proc = _procs.get(task_id)
-        if proc:
-            _stop_process(proc)
         store.update_task(task_id, status="cancelled", note="已取消")
-        return store.get_task(task_id)
+        result = store.get_task(task_id)
+    if proc:
+        _stop_process(proc)
+        try:
+            proc.wait(timeout=3)
+        except (OSError, subprocess.TimeoutExpired):
+            pass
+    return result
 
 
 def cancel(paper_id: str) -> bool:
@@ -106,14 +115,17 @@ def _run_one(task_id: str):
             store.update_task(task_id, status="running", note="正在启动翻译引擎…")
 
     src = store.paper_file(paper["id"])
+    cfg = store.get_settings()
+    service = cfg.get("service") or "bing"
+    target_lang = cfg.get("target_lang", "zh")
+    if service == "openai":
+        if not all(cfg.get(k) for k in ("api_key", "base_url", "model")):
+            raise ValueError("请先在「设置 → AI 服务」添加并配置 API，或改用必应翻译")
+    command, isolated_home = plugin_manager.runtime()
     # A failed/cancelled retry must not overwrite the previous usable PDF.
     out_dir = store.output_dir / paper["id"] / task_id
     out_dir.mkdir(parents=True, exist_ok=True)
 
-    cfg = store.get_settings()
-    service = cfg.get("service") or "bing"
-    target_lang = cfg.get("target_lang", "zh")
-    command, isolated_home = plugin_manager.runtime()
     cmd = [*command, str(src), "--" + service, "--lang-out", target_lang,
            "--output", str(out_dir), "--use-alternating-pages-dual",
            "--no-auto-extract-glossary", "--disable-config-auto-save"]
@@ -123,9 +135,8 @@ def _run_one(task_id: str):
     env = {key: value for key, value in os.environ.items() if not key.upper().startswith("PDF2ZH_")}
     env.update(PYTHONIOENCODING="utf-8", USERPROFILE=str(isolated_home), HOME=str(isolated_home))
     env["LITHUB_BODY_ONLY"] = "1" if cfg.get("body_only", True) else "0"
+    env["LITHUB_CONTEXT_ENHANCE"] = "1" if cfg.get("context_enhance", True) else "0"
     if service == "openai":
-        if not all(cfg.get(k) for k in ("api_key", "base_url", "model")):
-            raise ValueError("请先在「设置 → AI 服务」添加并配置 API，或改用必应翻译")
         env.update(PDF2ZH_OPENAI_BASE_URL=cfg["base_url"], PDF2ZH_OPENAI_API_KEY=cfg["api_key"],
                    PDF2ZH_OPENAI_MODEL=cfg["model"])
     err_tail = []
@@ -164,6 +175,8 @@ def _run_one(task_id: str):
                 return
             if stage == engine_progress.CONNECT_API:
                 startup_timeout_note = "连接翻译 API 超时，请检查网络后重试"
+            elif stage == engine_progress.ANALYZE_CONTEXT:
+                startup_timeout_note = "分析全文语境超时，请检查网络后重试"
             elif stage == engine_progress.PREPARE_ASSETS:
                 startup_timeout_note = "准备版面模型和字体超时，请检查网络后重试"
             else:
@@ -202,7 +215,7 @@ def _run_one(task_id: str):
                             api_timer.start()
                         if should_flush:
                             label = engine_progress.stage_label(stage) if stage else "正在翻译"
-                            store.update_task(task_id, progress=progress, note=label)
+                            store.update_task(task_id, progress=progress, note=label, persist=False)
                             last_flush, saved_progress = now, progress
             low = line.lower()
             if "error" in low or "traceback" in low:
@@ -229,10 +242,15 @@ def _run_one(task_id: str):
     dual = _find_output(out_dir, "dual")
 
     pages = _page_count(mono) if code == 0 and mono else None
+    succeeded = False
+    prev_task_id = None
     with _procs_lock:
         if not _is_active(task_id):
+            shutil.rmtree(out_dir, ignore_errors=True)
             return
         if code == 0 and mono and not startup_timeout_note:
+            latest_paper = store.get_paper(paper["id"]) or paper
+            prev_task_id = latest_paper.get("translation_task_id")
             store.update_paper(
                 paper["id"],
                 translated=True,
@@ -243,10 +261,40 @@ def _run_one(task_id: str):
             )
             store.update_task(task_id, status="done", progress=100,
                               note=f"用时 {elapsed // 60} 分 {elapsed % 60} 秒 · 已生成对照版")
+            succeeded = True
         else:
             detail = " / ".join(err_tail[-2:]) if err_tail else f"pdf2zh 退出码 {code}"
             note = startup_api_error or startup_timeout_note or detail
             store.update_task(task_id, status="failed", note=note[:200])
+    if succeeded and mono:
+        keep_ids = {task_id}
+        if prev_task_id:
+            keep_ids.add(prev_task_id)
+        _cleanup_old_outputs(paper["id"], keep_task_ids=keep_ids)
+        _index_translated_safe(paper["id"], mono)
+    else:
+        shutil.rmtree(out_dir, ignore_errors=True)
+
+
+def _index_translated_safe(paper_id: str, mono_path: Path):
+    try:
+        search_index.index_paper(paper_id, Path(mono_path), "zh", force=True)
+    except Exception:
+        pass
+
+
+def _cleanup_old_outputs(paper_id: str, keep_task_ids: set[str]):
+    """清理同一篇论文已失效的历史翻译子目录（保留当前及上一版译文以免正在阅读的旧链接失效）。"""
+    base = store.output_dir / paper_id
+    if not base.is_dir():
+        return
+    with _procs_lock:
+        active_ids = {t["id"] for t in store.list_tasks(limit=None)
+                      if t.get("paper_id") == paper_id and t.get("status") in _ACTIVE}
+    keep = keep_task_ids | active_ids
+    for entry in base.iterdir():
+        if entry.is_dir() and entry.name not in keep:
+            shutil.rmtree(entry, ignore_errors=True)
 
 
 def _is_active(task_id: str) -> bool:
@@ -260,6 +308,12 @@ def _find_output(out_dir, kind: str = "mono"):
 
 
 def _page_count(pdf_path) -> int | None:
+    try:
+        import fitz
+        with fitz.open(str(pdf_path)) as doc:
+            return len(doc)
+    except Exception:
+        pass
     try:
         from pypdf import PdfReader
         return len(PdfReader(str(pdf_path)).pages)

@@ -19,13 +19,15 @@ PROGRESS_PREFIX = "LITHUB-PROGRESS"
 STAGE_PREFIX = "LITHUB-STAGE"
 STARTUP_ERROR_PREFIX = "LITHUB-STARTUP-ERROR"
 CONNECT_API = "Connect Translation API"
+ANALYZE_CONTEXT = "Analyze Document Context"
 PREPARE_ASSETS = "Prepare Translation Assets"
-STARTUP_STAGES = {CONNECT_API, PREPARE_ASSETS}
+STARTUP_STAGES = {CONNECT_API, ANALYZE_CONTEXT, PREPARE_ASSETS}
 _LEGACY_PERCENT = re.compile(r"(?<![0-9])([0-9]{1,3})%\|")
 
 # 引擎的阶段名是英文标识符，直接显示给用户不友好；未收录的按原样显示。
 STAGE_LABELS = {
     CONNECT_API: "正在连接翻译 API…",
+    ANALYZE_CONTEXT: "正在分析全文语境与专业术语…",
     PREPARE_ASSETS: "正在准备版面模型和字体…",
     "Parse PDF and Create Intermediate Representation": "解析 PDF",
     "DetectScannedFile": "检测扫描页",

@@ -36,12 +36,30 @@ from pdf2zh_next import high_level  # noqa: E402
 from babeldoc.assets import assets  # noqa: E402
 from openai import APIConnectionError, APIStatusError, APITimeoutError  # noqa: E402
 
-from engine_progress import CONNECT_API, PREPARE_ASSETS, STARTUP_ERROR_PREFIX, progress_line, stage_line  # noqa: E402
+from engine_progress import (  # noqa: E402
+    ANALYZE_CONTEXT,
+    CONNECT_API,
+    PREPARE_ASSETS,
+    STARTUP_ERROR_PREFIX,
+    progress_line,
+    stage_line,
+)
+import translation_context  # noqa: E402
 
 SELF_CHECK = "--lithub-self-check"
 
 _download_asset = assets.download_file
 _get_translator = high_level.get_translator
+
+
+def _report_api_error(exc):
+    if isinstance(exc, APIStatusError):
+        code = exc.status_code
+    elif isinstance(exc, APITimeoutError):
+        code = "timeout"
+    else:
+        code = "connection"
+    print(f"{STARTUP_ERROR_PREFIX} {code}", flush=True)
 
 
 def _connect_translator(settings):
@@ -51,16 +69,36 @@ def _connect_translator(settings):
     try:
         translator = _get_translator(settings)
     except (APIStatusError, APIConnectionError) as exc:
-        if isinstance(exc, APIStatusError):
-            code = exc.status_code
-        elif isinstance(exc, APITimeoutError):
-            code = "timeout"
-        else:
-            code = "connection"
-        print(f"{STARTUP_ERROR_PREFIX} {code}", flush=True)
+        _report_api_error(exc)
         raise
+    if settings.translate_engine_settings.translate_engine_type == "OpenAI":
+        system_context = translation_context.load_system_context_from_env()
+        if system_context:
+            translation_context.attach_system_context(translator, system_context)
     print(stage_line(PREPARE_ASSETS), flush=True)
     return translator
+
+
+def _prepare_context(source_pdf, settings, output_dir, *, max_page=None):
+    if os.environ.get("LITHUB_CONTEXT_ENHANCE", "1") == "0":
+        return None
+    engine = getattr(settings, "translate_engine_settings", None)
+    if not engine or getattr(engine, "translate_engine_type", None) != "OpenAI":
+        return None
+    print(stage_line(ANALYZE_CONTEXT), flush=True)
+    try:
+        result = translation_context.prepare(source_pdf, settings, output_dir, max_page=max_page)
+    except (APIStatusError, APIConnectionError) as exc:
+        _report_api_error(exc)
+        raise
+    if not result:
+        return None
+    os.environ[translation_context.SYSTEM_CONTEXT_ENV] = result["system_context_file"]
+    glossary_file = result.get("glossary_file")
+    if glossary_file:
+        existing = (settings.translation.glossaries or "").strip()
+        settings.translation.glossaries = f"{existing},{glossary_file}" if existing else glossary_file
+    return result
 
 
 async def _download_shared_asset(client=None, url=None, path=None, sha3_256=None):
@@ -144,23 +182,30 @@ def main() -> int:
         inspect.signature(high_level.do_translate_async_stream).bind(settings, "probe.pdf")
         return 0
     try:
+        os.environ.pop(translation_context.SYSTEM_CONTEXT_ENV, None)
+        folder = settings.get_output_dir()
         if os.environ.get("LITHUB_BODY_ONLY") == "1" and len(settings.basic.input_files) == 1:
             import translation_scope
 
-            folder = settings.get_output_dir()
             with tempfile.TemporaryDirectory(dir=folder) as tmp:
                 source = next(iter(settings.basic.input_files))
                 file, last, mixed = translation_scope.prepare(source, Path(tmp))
                 if last:
                     settings.pdf.pages = f"1-{last}"
                     settings.basic.input_files = {file}
+                _prepare_context(file, settings, folder, max_page=last)
                 status = asyncio.run(_translate(settings))
                 if not status and mixed:
                     translation_scope.restore(folder, Path(tmp), mixed)
                 return status
+        if len(settings.basic.input_files) == 1:
+            source = next(iter(settings.basic.input_files))
+            _prepare_context(source, settings, folder)
         return asyncio.run(_translate(settings))
     except KeyboardInterrupt:
         return 1
+    finally:
+        os.environ.pop(translation_context.SYSTEM_CONTEXT_ENV, None)
 
 
 if __name__ == "__main__":

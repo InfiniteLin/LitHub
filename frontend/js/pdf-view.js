@@ -84,6 +84,8 @@ window.PdfView = (() => {
     window.PdfReferences?.clear(side);
     if (side.canvas) clearPreview(side.canvas);
     if (side.textDiv) side.textDiv.innerHTML = "";
+    const searchLayer = side.div?.querySelector?.(".pdf-search-layer");
+    if (searchLayer) searchLayer.innerHTML = "";
     side.textLayer = null;
     side.paintedKey = null;
     side.rendered = false;
@@ -106,6 +108,10 @@ window.PdfView = (() => {
     if (!pdf) return Promise.resolve();
     window.PdfReferences?.dispose(pane);
     pdf.dead = true;
+    pdf.searchToken = (pdf.searchToken || 0) + 1;
+    pdf.search = null;
+    pdf.pageTexts = null;
+    pdf.outlinePromise = null;
     pane._pdf = null;
     pdf.io?.disconnect();
     pdf.resizeObs?.disconnect();
@@ -163,6 +169,15 @@ window.PdfView = (() => {
     }
     return best;
   }
+  function notifyPageChange(pane, pdf) {
+    if (!active(pane, pdf) || !pdf.onPageChange || !pdf.metas.length) return;
+    const current = (pdf.anchor?.page ?? 0) + 1;
+    const total = pdf.metas.length;
+    const key = `${current}/${total}`;
+    if (pdf.lastPageNotified === key) return;
+    pdf.lastPageNotified = key;
+    try { pdf.onPageChange({ current, total }); } catch {}
+  }
   function restoreAnchor(pane, anchor) {
     const pdf = pane?._pdf;
     const side = pdf?.metas[anchor?.page]?.sides[anchor.column || 0];
@@ -172,6 +187,7 @@ window.PdfView = (() => {
     pane.scrollLeft += r.left + anchor.x * r.width - rect.left - anchor.viewportX * pane.clientWidth;
     pane.scrollTop += r.top + anchor.y * r.height - rect.top - anchor.viewportY;
     pdf.anchor = captureAnchor(pane);
+    notifyPageChange(pane, pdf);
     return true;
   }
   function applySizes(pane, pdf) {
@@ -195,6 +211,7 @@ window.PdfView = (() => {
     applySizes(pane, pdf);
     if (anchor) restoreAnchor(pane, anchor);
     pdf.anchor = captureAnchor(pane);
+    notifyPageChange(pane, pdf);
     requestNearby(pane, pdf);
   }
   function buildRows(pane, pdf) {
@@ -223,7 +240,7 @@ window.PdfView = (() => {
         side.textDiv = document.createElement("div");
         side.textDiv.className = "textLayer";
         side.div.appendChild(side.textDiv);
-        side.div.insertAdjacentHTML("beforeend", '<div class="pdf-annot"></div>');
+        side.div.insertAdjacentHTML("beforeend", '<div class="pdf-search-layer"></div><div class="pdf-annot"></div>');
         row.appendChild(side.div);
         pdf.byElement.set(side.div, side);
       });
@@ -232,6 +249,7 @@ window.PdfView = (() => {
     });
     applySizes(pane, pdf);
     pdf.anchor = captureAnchor(pane);
+    notifyPageChange(pane, pdf);
   }
   async function ensurePage(side) {
     if (side.page || !side.doc) return false;
@@ -276,6 +294,13 @@ window.PdfView = (() => {
       dropDetail(side);
     }
     return fits();
+  }
+  function availableBasePixels(pane, pdf, side, replacing = false) {
+    const sides = allSides(pdf);
+    const replaced = replacing ? bitmapPixels(side.canvas) : 0;
+    const used = sides.reduce((n, s) => n + rasterPixels(s), 0) - replaced;
+    const baseUsed = sides.reduce((n, s) => n + bitmapPixels(s.canvas) + bitmapPixels(s.basePending), 0) - replaced;
+    return Math.max(0, Math.min(MAX_TOTAL_PIXELS - used, MAX_BASE_PIXELS - baseUsed));
   }
   function updateDetailArea(pane, side) {
     let area = null;
@@ -376,13 +401,28 @@ window.PdfView = (() => {
       return;
     }
     const { k } = pixelAligned(side.cssW, side.ratio, side.w);
-    const width = Math.max(1, Math.floor(side.cssW * k));
-    const height = Math.max(1, Math.floor(side.cssH * k));
+    let renderK = k;
+    let width = Math.max(1, Math.floor(side.cssW * renderK));
+    let height = Math.max(1, Math.floor(side.cssH * renderK));
     const cssScale = side.cssW / side.w;
     const vp = side.page.getViewport({ scale: cssScale });
-    const pixels = width * height;
-    const keepPrevious = reserve(pane, pdf, side, pixels);
-    if (!keepPrevious && (!side.canvas.width || !reserve(pane, pdf, side, pixels, false, true))) return;
+    let pixels = width * height;
+    let keepPrevious = reserve(pane, pdf, side, pixels);
+    if (!keepPrevious && (!side.canvas.width || !reserve(pane, pdf, side, pixels, false, true))) {
+      // 高 DPR / 多页同屏超出基础预算时，对视口内可见页自动降级采样保底渲染，绝不静默白屏。
+      if (distance(pane, side) > 0) return;
+      const canReplace = Boolean(side.canvas.width);
+      const avail = availableBasePixels(pane, pdf, side, canReplace);
+      const area = Math.max(1, side.cssW * side.cssH);
+      if (avail < 4096) return;
+      renderK = Math.min(k, Math.sqrt(avail / area));
+      width = Math.max(1, Math.floor(side.cssW * renderK));
+      height = Math.max(1, Math.floor(side.cssH * renderK));
+      pixels = width * height;
+      if (pixels > avail) return;
+      keepPrevious = reserve(pane, pdf, side, pixels);
+      if (!keepPrevious && (!canReplace || !reserve(pane, pdf, side, pixels, false, true))) return;
+    }
     side.errorEl?.remove();
     // An opaque canvas starts black. Paint outside the DOM and publish only a complete bitmap.
     const canvas = document.createElement("canvas");
@@ -413,10 +453,11 @@ window.PdfView = (() => {
       if (!current()) return;
       side.paintedKey = key;
       side.paintedW = side.cssW;
-      side.paintedK = k;
+      side.paintedK = renderK;
       side.rendered = true;
       side.textDiv.style.visibility = "";
       if (window.PdfReferences) ignore(window.PdfReferences.paint(pane, side, vp));
+      if (pdf.search?.matches?.length) paintSearchHighlights(pane, pdf, side);
       window.PdfAnnot?.paintPage(pane, side.rowIndex);
       // Newly visible pages get their full-page preview before extra sharp detail.
       side.detailDirty = Boolean(side.detailWanted);
@@ -489,10 +530,12 @@ window.PdfView = (() => {
     for (const side of allSides(pdf)) pdf.io.observe(side.div);
     pdf.onScroll = () => {
       pdf.anchor = captureAnchor(pane);
+      notifyPageChange(pane, pdf);
       cancelFrame(pdf.scrollRaf);
       pdf.scrollRaf = frame(() => {
         if (!active(pane, pdf)) return;
         pdf.anchor = captureAnchor(pane);
+        notifyPageChange(pane, pdf);
         requestNearby(pane, pdf);
       });
     };
@@ -543,6 +586,8 @@ window.PdfView = (() => {
     dispose(pane);
     const pdf = { dead: false, entries: [], docs: [], doc: null, metas: [], perRow: bilingual ? 2 : 1,
       referenceColumns: opts.referenceColumns === 2 ? 2 : 1,
+      onPageChange: typeof opts.onPageChange === "function" ? opts.onPageChange : null,
+      lastPageNotified: null, outlinePromise: null, pageTexts: null, search: null, searchToken: 0,
       gap: 20, queue: new Set(), near: new Set(), byElement: new Map(), running: 0,
       fit: opts.fit || (bilingual ? "page" : "width"), zoom: Math.min(MAX_ZOOM, Math.max(MIN_ZOOM, opts.zoom || 1)), bilingual };
     pane._pdf = pdf;
@@ -591,6 +636,298 @@ window.PdfView = (() => {
     const side = pdf?.metas[pdf.anchor?.page || 0]?.sides[0];
     return side ? side.cssW / side.w : pdf?.zoom || 1;
   }
+  function pageInfo(pane) {
+    const pdf = pane?._pdf;
+    if (!pdf?.metas?.length) return { current: 1, total: 0 };
+    return { current: (pdf.anchor?.page ?? 0) + 1, total: pdf.metas.length };
+  }
+  function scrollToPage(pane, pageNumber, opts = {}) {
+    const pdf = pane?._pdf;
+    if (!pdf?.metas?.length || !Number.isFinite(Number(pageNumber))) return false;
+    const pageIndex = Math.max(0, Math.min(pdf.metas.length - 1, Math.round(Number(pageNumber)) - 1));
+    const side = pdf.metas[pageIndex]?.sides.find((s) => s.div);
+    if (!side?.div) return false;
+    const paneRect = pane.getBoundingClientRect();
+    const pageRect = side.div.getBoundingClientRect();
+    const yRatio = Number.isFinite(opts.yRatio) ? Math.max(0, Math.min(0.98, opts.yRatio)) : 0;
+    const offsetTop = opts.offsetTop ?? 16;
+    const targetTop = Math.max(0, pane.scrollTop + (pageRect.top - paneRect.top) + yRatio * pageRect.height - offsetTop);
+    if (opts.behavior === "smooth" && typeof pane.scrollTo === "function") {
+      pane.scrollTo({ top: targetTop, behavior: "smooth" });
+    } else {
+      pane.scrollTop = targetTop;
+    }
+    pdf.anchor = { page: pageIndex, column: 0, x: 0.5, y: yRatio, viewportX: 0.5, viewportY: offsetTop };
+    notifyPageChange(pane, pdf);
+    requestNearby(pane, pdf);
+    return true;
+  }
+
+  /* ---------- PDF 大纲（TOC） ---------- */
+  async function resolveDestination(pane, dest) {
+    const pdf = pane?._pdf;
+    const doc = pdf?.docs?.[0];
+    if (!pdf || !doc || !dest) return null;
+    try {
+      const explicit = typeof dest === "string" ? await doc.getDestination?.(dest) : dest;
+      if (!Array.isArray(explicit) || !explicit.length) return null;
+      const ref = explicit[0];
+      let pageIndex = null;
+      if (Number.isInteger(ref)) pageIndex = ref;
+      else if (ref && typeof doc.getPageIndex === "function") pageIndex = await doc.getPageIndex(ref);
+      if (!Number.isInteger(pageIndex) || pageIndex < 0 || pageIndex >= pdf.metas.length) return null;
+      let yRatio = 0;
+      const mode = explicit[1]?.name || explicit[1];
+      const topCoord = mode === "XYZ" ? explicit[3] : (mode === "FitH" || mode === "FitBH") ? explicit[2] : null;
+      if (typeof topCoord === "number" && Number.isFinite(topCoord)) {
+        const pageH = pdf.metas[pageIndex]?.sides?.[0]?.h || 792;
+        if (pageH > 0) yRatio = Math.max(0, Math.min(0.95, 1 - topCoord / pageH));
+      }
+      return { pageIndex, page: pageIndex + 1, yRatio };
+    } catch {
+      return null;
+    }
+  }
+  async function getOutline(pane) {
+    const pdf = pane?._pdf;
+    const doc = pdf?.docs?.[0];
+    if (!pdf || !doc || typeof doc.getOutline !== "function") return [];
+    if (!pdf.outlinePromise) {
+      pdf.outlinePromise = (async () => {
+        const raw = await doc.getOutline();
+        if (!Array.isArray(raw) || !raw.length) return [];
+        const mapNodes = async (items, depth = 0) => {
+          const out = [];
+          for (const item of items || []) {
+            if (!active(pane, pdf)) return [];
+            const resolved = item.dest ? await resolveDestination(pane, item.dest) : null;
+            const children = depth < 6 && Array.isArray(item.items) && item.items.length
+              ? await mapNodes(item.items, depth + 1) : [];
+            out.push({
+              title: String(item.title || "").trim() || "未命名章节",
+              dest: item.dest || null,
+              page: resolved?.page ?? null,
+              yRatio: resolved?.yRatio ?? 0,
+              items: children,
+            });
+          }
+          return out;
+        };
+        return mapNodes(raw);
+      })().catch(() => []);
+    }
+    return pdf.outlinePromise;
+  }
+  async function jumpToDestination(pane, dest, opts = {}) {
+    const target = await resolveDestination(pane, dest);
+    if (!target) return false;
+    return scrollToPage(pane, target.page, { yRatio: target.yRatio, behavior: opts.behavior });
+  }
+
+  /* ---------- PDF 全文查找（跨离屏页） ---------- */
+  function normalizeSearchText(items) {
+    let text = "";
+    for (const item of items || []) {
+      const str = typeof item?.str === "string" ? item.str : "";
+      if (!str) { if (item?.hasEOL && text && !/\s$/.test(text)) text += " "; continue; }
+      if (text && !/\s$/.test(text) && !/^\s/.test(str) && /[A-Za-z0-9]$/.test(text) && /^[A-Za-z0-9]/.test(str)) {
+        text += " ";
+      }
+      text += str;
+      if (item.hasEOL && !/\s$/.test(text)) text += " ";
+    }
+    return text;
+  }
+  async function ensurePageText(pane, pdf, pageIndex) {
+    pdf.pageTexts ??= new Array(pdf.metas.length).fill(null);
+    if (typeof pdf.pageTexts[pageIndex] === "string") return pdf.pageTexts[pageIndex];
+    const side = pdf.metas[pageIndex]?.sides?.[0];
+    if (!side?.doc) { pdf.pageTexts[pageIndex] = ""; return ""; }
+    let page = side.page;
+    let temp = false;
+    if (!page) {
+      page = await side.doc.getPage(pageIndex + 1);
+      temp = true;
+    }
+    try {
+      const tc = await page.getTextContent?.();
+      const text = normalizeSearchText(tc?.items);
+      if (active(pane, pdf)) pdf.pageTexts[pageIndex] = text;
+      return text;
+    } catch {
+      return "";
+    } finally {
+      if (temp && !side.page) page.cleanup?.();
+    }
+  }
+  function paintSearchHighlights(pane, pdf, side) {
+    const layer = side.div?.querySelector?.(".pdf-search-layer");
+    if (!layer) return;
+    layer.innerHTML = "";
+    const state = pdf.search;
+    if (!state?.query || !state.matches?.length || !side.rendered || !side.textDiv) return;
+    const pageMatches = state.byPage.get(side.rowIndex);
+    if (!pageMatches?.length) return;
+    if (typeof document.createTreeWalker !== "function" || typeof document.createRange !== "function") return;
+    const pageRect = side.div.getBoundingClientRect();
+    if (!pageRect.width || !pageRect.height) return;
+
+    const nodes = [];
+    const walker = document.createTreeWalker(side.textDiv, NodeFilter.SHOW_TEXT);
+    let full = "";
+    let node;
+    while ((node = walker.nextNode())) {
+      const value = node.nodeValue || "";
+      if (!value) continue;
+      nodes.push({ node, start: full.length, end: full.length + value.length });
+      full += value;
+    }
+    if (!full) return;
+
+    const haystack = state.caseSensitive ? full : full.toLowerCase();
+    const needle = state.caseSensitive ? state.query : state.query.toLowerCase();
+    if (!needle) return;
+
+    const locatePos = (offset, preferEnd = false) => {
+      for (let i = 0; i < nodes.length; i++) {
+        const entry = nodes[i];
+        if (preferEnd ? (offset <= entry.end) : (offset < entry.end)) {
+          return { node: entry.node, offset: Math.max(0, Math.min(entry.node.nodeValue.length, offset - entry.start)) };
+        }
+      }
+      const last = nodes[nodes.length - 1];
+      return { node: last.node, offset: last.node.nodeValue.length };
+    };
+
+    let pos = 0;
+    let localIndex = 0;
+    let activeEl = null;
+    while ((pos = haystack.indexOf(needle, pos)) !== -1) {
+      const match = pageMatches[localIndex];
+      const isActive = match && match.index === state.activeIndex;
+      const startLoc = locatePos(pos, false);
+      const endLoc = locatePos(pos + needle.length, true);
+      try {
+        const range = document.createRange();
+        range.setStart(startLoc.node, startLoc.offset);
+        range.setEnd(endLoc.node, endLoc.offset);
+        for (const r of range.getClientRects()) {
+          if (r.width < 0.5 || r.height < 0.5) continue;
+          const el = document.createElement("div");
+          el.className = isActive ? "pdf-search-hit is-active" : "pdf-search-hit";
+          el.style.left = `${Math.max(0, (r.left - pageRect.left) / pageRect.width) * 100}%`;
+          el.style.top = `${Math.max(0, (r.top - pageRect.top) / pageRect.height) * 100}%`;
+          el.style.width = `${Math.min(1, r.width / pageRect.width) * 100}%`;
+          el.style.height = `${Math.min(1, r.height / pageRect.height) * 100}%`;
+          layer.appendChild(el);
+          if (isActive && !activeEl) activeEl = el;
+        }
+      } catch {}
+      pos += Math.max(1, needle.length);
+      localIndex++;
+    }
+    if (activeEl && state.pendingScroll === state.activeIndex) {
+      state.pendingScroll = -1;
+      activeEl.scrollIntoView?.({ block: "center", inline: "nearest" });
+    }
+  }
+  function repaintSearchPages(pane, pdf, pageIndexes) {
+    for (const idx of pageIndexes) {
+      const meta = pdf.metas[idx];
+      if (!meta) continue;
+      for (const side of meta.sides) paintSearchHighlights(pane, pdf, side);
+    }
+  }
+  function focusSearchMatch(pane, pdf, index, prevIndex = -1) {
+    const state = pdf.search;
+    if (!state?.matches?.length) return { total: 0, current: 0 };
+    const total = state.matches.length;
+    const nextIndex = ((index % total) + total) % total;
+    const prevPage = prevIndex >= 0 ? state.matches[prevIndex]?.pageIndex : -1;
+    const match = state.matches[nextIndex];
+    state.activeIndex = nextIndex;
+    state.pendingScroll = nextIndex;
+    const affected = new Set([match.pageIndex]);
+    if (prevPage >= 0) affected.add(prevPage);
+    const targetSide = pdf.metas[match.pageIndex]?.sides?.[0];
+    if (targetSide?.rendered) {
+      repaintSearchPages(pane, pdf, affected);
+      if (state.pendingScroll === nextIndex) {
+        state.pendingScroll = -1;
+        scrollToPage(pane, match.pageIndex + 1, { offsetTop: 48 });
+      }
+    } else {
+      if (prevPage >= 0 && prevPage !== match.pageIndex) repaintSearchPages(pane, pdf, [prevPage]);
+      scrollToPage(pane, match.pageIndex + 1, { offsetTop: 48 });
+    }
+    return { total, current: nextIndex + 1, page: match.pageIndex + 1 };
+  }
+  function clearSearch(pane) {
+    const pdf = pane?._pdf;
+    if (!pdf) return;
+    pdf.searchToken = (pdf.searchToken || 0) + 1;
+    pdf.search = null;
+    for (const side of allSides(pdf)) {
+      const layer = side.div?.querySelector?.(".pdf-search-layer");
+      if (layer) layer.innerHTML = "";
+    }
+  }
+  async function search(pane, query, opts = {}) {
+    const pdf = pane?._pdf;
+    if (!pdf || pdf.dead) return { total: 0, current: 0, query: "" };
+    const clean = String(query || "").trim();
+    if (!clean) { clearSearch(pane); return { total: 0, current: 0, query: "" }; }
+    const token = ++pdf.searchToken;
+    const caseSensitive = Boolean(opts.caseSensitive);
+    const needle = caseSensitive ? clean : clean.toLowerCase();
+    const matches = [];
+    const byPage = new Map();
+    for (let i = 0; i < pdf.metas.length; i++) {
+      if (!active(pane, pdf) || pdf.searchToken !== token) return null;
+      const text = await ensurePageText(pane, pdf, i);
+      if (!active(pane, pdf) || pdf.searchToken !== token) return null;
+      if (!text) continue;
+      const hay = caseSensitive ? text : text.toLowerCase();
+      let pos = 0;
+      let local = 0;
+      while ((pos = hay.indexOf(needle, pos)) !== -1) {
+        const entry = { index: matches.length, pageIndex: i, pageMatchIndex: local, start: pos, end: pos + needle.length };
+        matches.push(entry);
+        if (!byPage.has(i)) byPage.set(i, []);
+        byPage.get(i).push(entry);
+        pos += Math.max(1, needle.length);
+        local++;
+      }
+    }
+    if (!active(pane, pdf) || pdf.searchToken !== token) return null;
+    const currentPage = pdf.anchor?.page ?? 0;
+    let initial = 0;
+    if (matches.length) {
+      const fromHere = matches.findIndex((m) => m.pageIndex >= currentPage);
+      initial = fromHere >= 0 ? fromHere : 0;
+    }
+    pdf.search = { query: clean, caseSensitive, matches, byPage, activeIndex: matches.length ? initial : -1, pendingScroll: -1 };
+    for (const side of allSides(pdf)) {
+      if (side.rendered) paintSearchHighlights(pane, pdf, side);
+      else {
+        const layer = side.div?.querySelector?.(".pdf-search-layer");
+        if (layer) layer.innerHTML = "";
+      }
+    }
+    if (!matches.length) return { total: 0, current: 0, query: clean };
+    if (opts.jump !== false) {
+      const res = focusSearchMatch(pane, pdf, initial, -1);
+      return { ...res, query: clean };
+    }
+    return { total: matches.length, current: initial + 1, page: matches[initial].pageIndex + 1, query: clean };
+  }
+  function stepSearch(pane, delta = 1) {
+    const pdf = pane?._pdf;
+    if (!pdf?.search?.matches?.length) return { total: 0, current: 0 };
+    const prev = pdf.search.activeIndex;
+    return focusSearchMatch(pane, pdf, prev + delta, prev);
+  }
   return { mount, mountBilingual, dispose, setZoom, setFit, layout, captureAnchor, restoreAnchor,
-    effectiveZoom, MIN_ZOOM, MAX_ZOOM };
+    effectiveZoom, pageInfo, scrollToPage, getOutline, jumpToDestination, resolveDestination,
+    search, stepSearch, clearSearch, MIN_ZOOM, MAX_ZOOM };
 })();

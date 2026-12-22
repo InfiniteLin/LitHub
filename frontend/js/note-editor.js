@@ -292,16 +292,20 @@ const NoteEditor=(()=>{
     },{capture:true,signal});
     setEditable(editable);if(options.mode&&options.mode!=='live')setMode(options.mode);callbacks.onReady?.();return true;
   }
-  function insertValue(text){
+  function insertValue(text, options = {}){
     const ticket=serial,revision=contentRevision;
     insertion=insertion.catch(()=>{}).then(async()=>{
       if(ticket!==serial||revision!==contentRevision||!container||!editable)return;
       if(mode==='read')setMode('live');
-      if(lastSelection?.selection)try{instance.editor.selection.setSelection(lastSelection.selection);}catch{}
-      if(!lastSelection)focus();
-      let selection=instance.editor.selection.getSelection();
-      if(!selection?.anchorBlock?.domNode?.isConnected){focusEnd();await new Promise(requestAnimationFrame);selection=instance.editor.selection.getSelection();}
-      if(selection?.isCollapsed){const block=selection.anchorBlock,prefix=/^#{1,6}\s+/.exec(block.text)?.[0].length||0;if(selection.anchor.offset<prefix)block.setCursor(prefix,prefix,true);}
+      if(options.append){
+        focusEnd();
+      } else {
+        if(lastSelection?.selection)try{instance.editor.selection.setSelection(lastSelection.selection);}catch{}
+        if(!lastSelection)focus();
+        let selection=instance.editor.selection.getSelection();
+        if(!selection?.anchorBlock?.domNode?.isConnected){focusEnd();await new Promise(requestAnimationFrame);selection=instance.editor.selection.getSelection();}
+        if(selection?.isCollapsed){const block=selection.anchorBlock,prefix=/^#{1,6}\s+/.exec(block.text)?.[0].length||0;if(selection.anchor.offset<prefix)block.setCursor(prefix,prefix,true);}
+      }
       await new Promise(requestAnimationFrame);
       if(ticket!==serial||revision!==contentRevision)return;
       const data=new DataTransfer();data.setData('text/plain',editorImages(clipboardMath(text)));
@@ -309,6 +313,7 @@ const NoteEditor=(()=>{
       if(ticket===serial&&revision===contentRevision){value=getValue();notify();}
     });return insertion;
   }
+  function appendValue(text){ return insertValue(text, { append: true }); }
   function focus(){
     if(mode==='live'&&instance){const block=instance.editor.scrollPage.firstContentInDescendant();if(block){const offset=/^#{1,6}\s+/.exec(block.text)?.[0].length||0;block.setCursor(offset,offset,true);}}
   }
@@ -347,5 +352,5 @@ const NoteEditor=(()=>{
     }
     instance=null;container=null;callbacks={};lastSelection=null;liveHost=preview=scroll=null;resolvedText.clear();
   }
-  return {renderIntro,mount,destroy,getValue,setValue,setMode,insertValue,resolveText,focus,focusEnd,bookmark,restoreBookmark,headings,scrollToHeading,setEditable,refreshTheme:()=>{},isMounted:()=>!!container,MODES,getMode:()=>mode,_instance:()=>instance,_ready:()=>ready};
+  return {renderIntro,mount,destroy,getValue,setValue,setMode,insertValue,appendValue,resolveText,focus,focusEnd,bookmark,restoreBookmark,headings,scrollToHeading,setEditable,refreshTheme:()=>{},isMounted:()=>!!container,MODES,getMode:()=>mode,_instance:()=>instance,_ready:()=>ready};
 })();
