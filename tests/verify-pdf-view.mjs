@@ -904,6 +904,33 @@ try {
   await until('task list updates after queued cancellation', `!translationCancellations.size
     && !document.querySelector('[data-action="cancel-translation"]')
     && [...document.querySelectorAll('.t-status')].every(n=>n.textContent==='已取消')`);
+  await evaluate(`location.hash='#/library'`);
+  await until('return to library during translation', `state.route.view==='library' && libraryEntry(testPaper)`);
+  await evaluate(`state.db.tasks = [{status:'running'}]; state.liveTasks = []; renderSidebar()`);
+  await check('idle sidebar ignores demo tasks', `!document.querySelector('.running-dot').getClientRects().length`);
+  await evaluate(`(async()=>{
+    translationUiTasks.unshift({ id:'background', paper_id:testPaper.id, status:'running' });
+    await pollTasks();
+    state.db.tasks = [];
+    renderSidebar();
+  })()`);
+  await check('rebuilt sidebar shows live translation', `document.querySelector('.running-dot').getClientRects().length > 0`);
+  await evaluate(`(async()=>{
+    translationUiTasks[0].status='done';
+    await pollTasks();
+  })()`);
+  await check('last task stops sidebar pulse', `!document.querySelector('.running-dot').getClientRects().length`);
+  await check('last background completion updates library before polling stops', `
+    nextTaskPollDelay()===null && libraryEntry(testPaper).textContent.includes('已翻译')
+    && testPaper.zhUrl.endsWith('kind=translated&v=background')
+    && testPaper.compareUrl.endsWith('kind=compare&v=background')`);
+  await evaluate(`(async()=>{
+    translationUiTasks.unshift({id:'newest',paper_id:testPaper.id,status:'done',retranslate:true});
+    await pollTasks();
+    await pollTasks();
+  })()`);
+  await check('older tasks cannot replace the latest background translation', `
+    testPaper.translationTaskId==='newest' && testPaper.compareUrl.endsWith('v=newest')`);
   await evaluate(`LithubAPI.live=pollingOriginalLive;LithubAPI.tasks=pollingOriginalTasks;
     LithubAPI.translate=originalTranslate;LithubAPI.cancelTranslation=originalCancelTranslation;`);
   assert.deepEqual(errors, [], 'no uncaught errors or page render failures');

@@ -8,7 +8,7 @@
 /* ---------------- 图标（内联 SVG，lucide 风格描边） ---------------- */
 const I = (() => {
   const wrap = (d, extra = "") =>
-    `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" ${extra} aria-hidden="true">${d}</svg>`;
+    `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.45" stroke-linecap="round" stroke-linejoin="round" ${extra} aria-hidden="true">${d}</svg>`;
   const icons = {
     book: wrap('<path d="M2 4h6a4 4 0 0 1 4 4v13a3 3 0 0 0-3-3H2z"/><path d="M22 4h-6a4 4 0 0 0-4 4v13a3 3 0 0 1 3-3h7z"/>'),
     clock: wrap('<circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/>'),
@@ -44,9 +44,12 @@ const I = (() => {
     chevU: wrap('<path d="M18 15l-6-6-6 6"/>'),
     chevR: wrap('<path d="M9 6l6 6-6 6"/>'),
     toc: wrap('<path d="M4 6h16"/><path d="M4 12h12"/><path d="M8 18h12"/>'),
+    eye: wrap('<path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7-10-7-10-7Z"/><circle cx="12" cy="12" r="3"/>'),
     sync: wrap('<path d="M21 12a9 9 0 1 1-2.6-6.3"/><path d="M21 3v6h-6"/><path d="M3 12v3"/>'),
     external: wrap('<path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/><path d="M15 3h6v6"/><path d="M10 14L21 3"/>'),
     play: wrap('<path d="M6 4l14 8-14 8z"/>'),
+    zen: wrap('<path d="M4 9V5a1 1 0 0 1 1-1h4"/><path d="M20 9V5a1 1 0 0 0-1-1h-4"/><path d="M4 15v4a1 1 0 0 0 1 1h4"/><path d="M20 15v4a1 1 0 0 1-1 1h-4"/>'),
+    zenExit: wrap('<path d="M9 4v4a1 1 0 0 1-1 1H4"/><path d="M15 4v4a1 1 0 0 0 1 1h4"/><path d="M9 20v-4a1 1 0 0 0-1-1H4"/><path d="M15 20v-4a1 1 0 0 1 1-1h4"/>'),
   };
   return (name, size = 18) =>
     icons[name].replace("<svg ", `<svg width="${size}" height="${size}" `);
@@ -60,6 +63,7 @@ const DEFAULT_READER_STATE = Object.freeze({
   mode: "dual2", zoom: 1, fit: "width",
   notePanel: false, notePanelWidth: 760,
   webAi: false, webAiWidth: 46,
+  zen: false,
 });
 
 const state = {
@@ -83,6 +87,50 @@ const state = {
   collapsedCats: new Set(), // 侧栏中已折叠的分类 id（点箭头收起子分类）
   db: JSON.parse(JSON.stringify(window.DB)),
 };
+
+/* 外观偏好（主题 / 强调色 / 阅读纸面色调）持久化与同步 */
+const PAPER_TONES = [
+  { id: "auto", name: "跟随主题", hint: "浅色清透白纸，深色自动启用暗墨护眼" },
+  { id: "default", name: "原色纸面", hint: "始终还原 PDF 原始白纸色彩" },
+  { id: "warm", name: "暖宣护眼", hint: "柔和宣纸暖调，缓解长时间阅读疲劳" },
+  { id: "ink", name: "深墨夜读", hint: "柔光反色，适配暗色环境夜间阅读" },
+];
+function loadAppearancePreferences() {
+  const s = state.db.settings;
+  try {
+    const t = localStorage.getItem("lithub-theme");
+    if (t === "dark" || t === "light") s.theme = t;
+    const a = localStorage.getItem("lithub-accent");
+    if (a && ["zhu", "dai", "zhu2", "xuan"].includes(a)) s.accent = a;
+    const p = localStorage.getItem("lithub-paper-tone-v2");
+    if (p && ["auto", "default", "warm", "ink"].includes(p)) s.paperTone = p;
+  } catch {}
+  s.paperTone = s.paperTone || "auto";
+  document.documentElement.dataset.theme = s.theme || "light";
+  document.documentElement.dataset.accent = s.accent || "zhu";
+  document.documentElement.dataset.paperTone = s.paperTone;
+}
+function saveAppearancePreferences() {
+  const s = state.db.settings;
+  document.documentElement.dataset.theme = s.theme || "light";
+  document.documentElement.dataset.accent = s.accent || "zhu";
+  document.documentElement.dataset.paperTone = s.paperTone || "auto";
+  try {
+    localStorage.setItem("lithub-theme", s.theme || "light");
+    localStorage.setItem("lithub-accent", s.accent || "zhu");
+    localStorage.setItem("lithub-paper-tone-v2", s.paperTone || "auto");
+  } catch {}
+  const toneBtn = document.querySelector('[data-action="paper-tone-cycle"]');
+  if (toneBtn) {
+    const tone = s.paperTone || "auto";
+    const meta = PAPER_TONES.find((item) => item.id === tone) || PAPER_TONES[0];
+    const active = tone === "warm" || tone === "ink" || (tone === "auto" && s.theme === "dark");
+    toneBtn.classList.toggle("is-on", active);
+    toneBtn.title = `纸面色调：${meta.name}（点击切换）`;
+  }
+  NoteEditor?.refreshTheme?.();
+}
+loadAppearancePreferences();
 
 /* ---------------- 阅读会话（按文献隔离） ----------------
  * 网页 AI 是「全局单实例」的原生窗口：同一时间只能有一个浏览器窗口被嵌入。
@@ -286,14 +334,28 @@ const cover = (p, mini = false) => {
 
 function toast(msg, type = "ok") {
   const root = $("#toast-root");
+  if (!root) return;
+  const active = [...root.querySelectorAll(".toast:not(.toast-update):not(.annot-undo-toast):not(.out)")];
+  while (active.length >= 3) {
+    const oldest = active.shift();
+    oldest?.remove();
+  }
   const el = document.createElement("div");
   el.className = `toast toast-${type}`;
-  el.innerHTML = `${I(type === "ok" ? "check" : type === "err" ? "alert" : "sparkle", 16)}<span>${msg}</span>`;
+  el.innerHTML = I(type === "ok" ? "check" : type === "err" ? "alert" : "sparkle", 16);
+  const span = document.createElement("span");
+  span.textContent = String(msg ?? "");
+  el.appendChild(span);
   root.appendChild(el);
   setTimeout(() => { el.classList.add("out"); setTimeout(() => el.remove(), 350); }, 2600);
 }
 
 /* ---------------- 侧边栏 ---------------- */
+function hasRunningTranslation() {
+  const tasks = LithubAPI.live ? state.liveTasks : state.db.tasks;
+  return tasks.some(t => t.status === "running");
+}
+
 function renderSidebar() {
   if (!document.getElementById("sidebar")) return; // 阅读器模式无侧栏
   const f = state.filter;
@@ -362,15 +424,15 @@ function renderSidebar() {
       ${tree}
       <button class="nav-item nav-ghost" data-action="new-cat"><span class="nav-ico">${I("plus", 15)}</span><span class="nav-label">新建分类</span></button>
     </nav>
-    <nav class="nav-sec">
+    ${tags.length ? `<nav class="nav-sec">
       <div class="nav-title">标签</div>
       <div class="tag-cloud">${tags.map(([t, n]) => `<button class="tag-chip ${f.tag === t ? "active" : ""}" data-action="tag" data-id="${esc(t)}">${esc(t)}<i>${n}</i></button>`).join("")}</div>
-    </nav>
+    </nav>` : ""}
     <footer class="side-foot">
       <button class="icon-btn" data-action="toggle-theme" title="切换主题">${I(state.db.settings.theme === "dark" ? "sun" : "moon", 17)}</button>
       <button class="nav-item ${state.route.view === "tasks" ? "active" : ""}" data-action="route" data-id="tasks">
         <span class="nav-ico">${I("languages", 16)}</span><span class="nav-label">翻译任务</span>
-        <span class="nav-count running-dot" ${state.db.tasks.some((t) => t.status === "running") ? "" : "hidden"}></span>
+        <span class="nav-count running-dot" ${hasRunningTranslation() ? "" : "hidden"}></span>
       </button>
       <button class="nav-item ${state.route.view === "settings" ? "active" : ""}" data-action="route" data-id="settings">
         <span class="nav-ico">${I("sliders", 16)}</span><span class="nav-label">设置</span>
@@ -439,7 +501,7 @@ async function setPaperRating(id, rating) {
       const updated = p.live ? await LithubAPI.updatePaper(id, { rating: value }) : { rating: value };
       job.confirmed = ratingOf(updated);
     } catch (error) {
-      toast(esc(error.message || '保存评分失败'), 'err');
+      toast(error.message || '保存评分失败', 'err');
     }
     const current = paperById(id);
     if (current) current.rating = job.pending ?? job.confirmed;
@@ -589,7 +651,7 @@ async function savePaperIntro(form) {
     paperIntroEditing.delete(id);
     toast("简介已保存");
   } catch (error) {
-    toast(esc(error.message || "保存简介失败"), "err");
+    toast(error.message || "保存简介失败", "err");
   } finally {
     paperIntroSaving.delete(id);
     if (state.selectedPaper === id) renderPaperDetails();
@@ -908,15 +970,19 @@ function renderReader(id) {
         : p.translated ? `${I("refresh", 15)}重新翻译` : `${I("languages", 15)}${translationLabel()}`)
     : (state.translating[p.id] != null ? `${I("refresh", 15)}<span class="spin">翻译中 ${state.translating[p.id]}%</span>`
         : p.translated ? `${I("refresh", 15)}重新翻译` : `${I("languages", 15)}${translationLabel()}`);
+  const paperTone = state.db.settings.paperTone || "auto";
+  const toneMeta = PAPER_TONES.find((item) => item.id === paperTone) || PAPER_TONES[0];
+  const toneActive = paperTone === "warm" || paperTone === "ink" || (paperTone === "auto" && state.db.settings.theme === "dark");
+  const titleMeta = [p.title, p.authors, [p.venue, p.year].filter(Boolean).join(" ")].filter(Boolean).join(" · ");
   $("#view").innerHTML = `
-  <div class="reader">
+  <div class="reader${r.zen ? " is-zen" : ""}">
     <header class="reader-bar">
-      <button class="icon-btn" data-action="route" data-id="library" title="返回文献库">${I("arrowLeft", 18)}</button>
-      <div class="reader-title">
+      <button class="icon-btn" data-action="route" data-id="library" title="返回文献库">${I("arrowLeft", 17)}</button>
+      <div class="reader-title" title="${esc(titleMeta)}">
         <h1 data-paper-title="${p.id}">${TitleMath.html(p.title)}</h1>
         <span>${esc(p.authors)} · ${esc(p.venue)} ${p.year}</span>
       </div>
-      <button class="icon-btn sm" data-action="rename-paper" data-id="${p.id}" title="重命名文献">${I("pencil", 15)}</button>
+      <button class="icon-btn sm reader-rename-btn" data-action="rename-paper" data-id="${p.id}" title="重命名文献">${I("pencil", 14)}</button>
       <div class="seg seg-modes">
         ${p.live ? `<button class="seg-btn ${r.mode === "dual2" ? "active" : ""}" data-action="mode" data-id="dual2" title="pdf2zh 双语对照版：左原文 · 右译文并排">${I("book", 14)}双语对照</button>` : ""}
         <button class="seg-btn ${r.mode === "en" ? "active" : ""}" data-action="mode" data-id="en">原文</button>
@@ -925,43 +991,56 @@ function renderReader(id) {
       <div class="reader-right">
         ${p.live ? `<div class="reader-nav-group">
           <button class="icon-btn sm" data-action="pdf-toc" title="目录大纲" aria-label="目录大纲">${I("toc", 15)}</button>
-          <div class="page-nav" title="输入页码后回车跳转">
-            <input id="pdf-page-input" type="text" inputmode="numeric" value="1" aria-label="当前页码" />
-            <span>/</span>
-            <span id="pdf-page-total">${p.pages || "-"}</span>
-          </div>
           <button class="icon-btn sm" data-action="pdf-find" title="查找文档内容（Ctrl+F）" aria-label="查找文档内容">${I("search", 15)}</button>
         </div>` : ""}
-        <div class="zoom">
-          <button class="icon-btn sm" data-action="zoom" data-id="-1" title="缩小（Ctrl+-）">${I("zoomOut", 15)}</button>
-          <label class="select-wrap zoom-sel" title="缩放">
-            <select id="zoom-sel">
-              <option value="width" ${r.fit === "width" ? "selected" : ""}>适合宽度</option>
-              <option value="page" ${r.fit === "page" ? "selected" : ""}>适合页面</option>
-              ${[0.5, 0.75, 1, 1.25, 1.5, 2, 3, 4].map((v) => `<option value="${v}" ${r.fit === "manual" && Math.abs(r.zoom - v) < 0.01 ? "selected" : ""}>${Math.round(v * 100)}%</option>`).join("")}
-            </select>
-          </label>
-          <button class="icon-btn sm" data-action="zoom" data-id="1" title="放大（Ctrl+=）">${I("zoomIn", 15)}</button>
-          <span class="zoom-pct" title="实际渲染分辨率">${r.fit === "manual" ? Math.round(r.zoom * 100) + "%" : r.fit === "page" ? "适页" : "适宽"}</span>
-        </div>
-        <button class="icon-btn ${p.fav ? "faved" : ""}" data-action="toggle-fav" data-id="${p.id}" title="${p.fav ? "取消收藏" : "收藏"}">${I("star", 17)}</button>
-        <div class="tag-wrap">
-          <button class="icon-btn" data-action="tag-pop" data-id="${p.id}" title="标签">${I("tag", 17)}</button>
-          <div class="tag-pop hidden" id="tag-pop"></div>
-        </div>
-        <button class="icon-btn danger" data-action="del-paper" data-id="${p.id}" title="删除文献">${I("trash", 17)}</button>
+        <span class="reader-sep" aria-hidden="true"></span>
         <button class="btn ${p.translated || runningTask ? "" : "btn-primary"}" data-action="translate" data-id="${p.id}" ${runningTask ? "disabled" : ""}>${btnHTML}</button>
         ${runningTask ? `<button class="btn sm" data-action="cancel-translation" data-id="${runningTask.id}">取消翻译</button>` : ""}
         <button class="btn ${annotListState.open ? "is-on" : ""}" data-action="annot-panel" data-id="${p.id}" title="批注列表">${I("list", 15)}批注<span class="annot-count" ${annotCountOf(p.id) ? "" : "hidden"}>${annotCountOf(p.id) || ""}</span></button>
         <button class="btn" data-action="note-panel" data-id="${p.id}" title="在右侧栏打开 Markdown 笔记">${I("pencil", 15)}笔记</button>
-        <button class="icon-btn" data-action="open-note" data-id="${p.id}" title="在新标签页中打开笔记（更大编辑区）">${I("external", 16)}</button>
-        <button class="btn" data-action="copy-original-pdf" data-id="${p.id}">${I("copy", 15)}复制原文 PDF</button>
+        <button class="btn" data-action="copy-original-pdf" data-id="${p.id}" title="复制原文 PDF 文件到剪贴板">${I("copy", 14)}复制 PDF</button>
         <button class="btn ${r.webAi ? "is-on" : ""}" data-action="webai-toggle" data-id="${p.id}"
-                title="在右侧内嵌网页 AI，与论文并排（免 Token）">${I("external", 15)}网页 AI</button>
+                title="在右侧内嵌网页 AI，与论文并排（免 Token）">${I("external", 14)}网页 AI</button>
+        <button class="icon-btn sm ${r.zen ? "is-on" : ""}" data-action="reader-zen" title="沉浸阅读（Alt+Z）" aria-label="切换沉浸阅读">${I("zen", 15)}</button>
+        <div class="reader-more-wrap tag-wrap">
+          <button class="icon-btn sm" data-action="reader-more" title="更多操作" aria-label="更多操作" aria-haspopup="menu">${I("more", 16)}</button>
+          <div class="reader-more-pop" id="reader-more-pop" hidden role="menu">
+            <button class="reader-more-item ${p.fav ? "is-faved" : ""}" data-action="toggle-fav" data-id="${p.id}" role="menuitem">${I("star", 14)}<span>${p.fav ? "取消收藏" : "收藏文献"}</span></button>
+            <button class="reader-more-item" data-action="tag-pop" data-id="${p.id}" role="menuitem">${I("tag", 14)}<span>管理标签</span></button>
+            <button class="reader-more-item" data-action="open-note" data-id="${p.id}" role="menuitem">${I("external", 14)}<span>在新标签页打开笔记</span></button>
+            <div class="reader-more-sep"></div>
+            <button class="reader-more-item danger" data-action="del-paper" data-id="${p.id}" role="menuitem">${I("trash", 14)}<span>删除文献</span></button>
+          </div>
+          <div class="tag-pop hidden" id="tag-pop"></div>
+        </div>
       </div>
     </header>
+    <button type="button" class="reader-zen-exit" data-action="reader-zen" ${r.zen ? "" : "hidden"} title="退出沉浸阅读（Alt+Z / Esc）">${I("zenExit", 14)}<span>退出沉浸</span></button>
     <div class="panes ${r.mode}${r.webAi ? " has-webai" : ""}" id="panes" style="--pw:${Math.round(660 * r.zoom)}">
       ${panesHTML(p)}
+    </div>
+    <div class="reader-dock" role="toolbar" aria-label="阅读控制浮栏">
+      ${p.live ? `<div class="page-nav" title="输入页码后回车跳转">
+        <input id="pdf-page-input" type="text" inputmode="numeric" value="1" aria-label="当前页码" />
+        <span>/</span>
+        <span id="pdf-page-total">${p.pages || "-"}</span>
+      </div>
+      <span class="reader-sep" aria-hidden="true"></span>` : ""}
+      <div class="zoom">
+        <button class="icon-btn sm" data-action="zoom" data-id="-1" title="缩小（Ctrl+-）">${I("zoomOut", 14)}</button>
+        <label class="select-wrap zoom-sel" title="缩放比例">
+          <select id="zoom-sel">
+            <option value="width" ${r.fit === "width" ? "selected" : ""}>适宽</option>
+            <option value="page" ${r.fit === "page" ? "selected" : ""}>适页</option>
+            ${[0.5, 0.75, 1, 1.25, 1.5, 2, 3, 4].map((v) => `<option value="${v}" ${r.fit === "manual" && Math.abs(r.zoom - v) < 0.01 ? "selected" : ""}>${Math.round(v * 100)}%</option>`).join("")}
+            <option id="zoom-custom-opt" value="" hidden></option>
+          </select>
+        </label>
+        <button class="icon-btn sm" data-action="zoom" data-id="1" title="放大（Ctrl+=）">${I("zoomIn", 14)}</button>
+        <span class="zoom-pct" title="实际渲染分辨率">${r.fit === "manual" ? Math.round(r.zoom * 100) + "%" : r.fit === "page" ? "适页" : "适宽"}</span>
+      </div>
+      <span class="reader-sep" aria-hidden="true"></span>
+      <button class="icon-btn sm ${toneActive ? "is-on" : ""}" data-action="paper-tone-cycle" title="纸面色调：${toneMeta.name}（点击切换）" aria-label="切换阅读纸面色调">${I("eye", 15)}</button>
     </div>
     <aside id="pdf-toc-panel" class="pdf-toc-panel" hidden aria-label="PDF 目录大纲">
       <div class="pdf-toc-head">
@@ -1459,11 +1538,39 @@ function renderTocTree(nodes, depth = 0) {
   }).join("");
 }
 
-function syncReaderFloatTop() {
+function readerContentTop() {
   const bar = $(".reader-bar");
-  if (!bar) return;
-  const top = Math.max(48, Math.round(bar.getBoundingClientRect().bottom + 8));
+  if (bar?.isConnected) {
+    const rect = bar.getBoundingClientRect();
+    if (rect.height > 0) return Math.round(rect.bottom);
+  }
+  const tb = $("#titlebar");
+  return tb?.isConnected ? Math.round(tb.getBoundingClientRect().bottom) : 0;
+}
+
+function syncReaderFloatTop() {
+  const top = Math.max(12, readerContentTop() + 8);
   document.documentElement.style.setProperty("--reader-float-top", `${top}px`);
+}
+
+function setReaderZen(next) {
+  if (state.route.view !== "reader") return;
+  const zen = !!next;
+  state.reader.zen = zen;
+  const readerEl = $(".reader");
+  if (readerEl) readerEl.classList.toggle("is-zen", zen);
+  const exitBtn = $(".reader-zen-exit");
+  if (exitBtn) exitBtn.hidden = !zen;
+  $('[data-action="reader-zen"]')?.classList.toggle("is-on", zen);
+  if (zen) {
+    const morePop = $("#reader-more-pop");
+    if (morePop) morePop.hidden = true;
+    $("#tag-pop")?.classList.add("hidden");
+  }
+  syncReaderFloatTop();
+  if ($("#note-panel")) document.body.style.setProperty("--note-top", `${readerContentTop()}px`);
+  if ($("#annot-panel")) document.body.style.setProperty("--annot-top", `${readerContentTop()}px`);
+  afterReaderRender();
 }
 
 async function togglePdfToc(forceOpen) {
@@ -1643,10 +1750,22 @@ function updateZoomLabel() {
   }
   const sel = $("#zoom-sel");
   if (sel) {
+    const customOpt = $("#zoom-custom-opt");
     if (r.fit === "manual") {
-      const hit = [...sel.options].find((o) => Math.abs(Number(o.value) - r.zoom) < 0.01);
-      sel.value = hit ? hit.value : "";
+      const hit = [...sel.options].find((o) => o !== customOpt && Math.abs(Number(o.value) - r.zoom) < 0.01);
+      if (hit) {
+        if (customOpt) customOpt.hidden = true;
+        sel.value = hit.value;
+      } else if (customOpt) {
+        customOpt.value = String(r.zoom);
+        customOpt.textContent = Math.round(r.zoom * 100) + "%";
+        customOpt.hidden = false;
+        sel.value = customOpt.value;
+      } else {
+        sel.value = "";
+      }
     } else {
+      if (customOpt) customOpt.hidden = true;
       sel.value = r.fit;
     }
   }
@@ -2177,8 +2296,8 @@ function syncNotePanelLayout(w) {
   document.body.classList.add("note-open");
   const bar = $(".reader-bar");
   const alignTop = () => {
-    if (bar?.isConnected && $("#note-panel")) {
-      document.body.style.setProperty("--note-top", `${bar.getBoundingClientRect().bottom}px`);
+    if ($("#note-panel")) {
+      document.body.style.setProperty("--note-top", `${readerContentTop()}px`);
     }
   };
   alignTop();
@@ -2849,6 +2968,11 @@ async function submitTranslation(paperId) {
     wakeTaskPoll();
     if (state.route.view === "tasks") renderTasks();
   } catch (e) {
+    // 提交时后台可能已经完成了同一篇文献，刷新状态即可，不自动重译。
+    if (!paperById(paperId)?.translated) {
+      await pollTasks();
+      if (paperById(paperId)?.translated) return;
+    }
     toast(e.message || "发起翻译失败", "err");
   } finally {
     translationSubmissions.delete(paperId);
@@ -3146,10 +3270,6 @@ function renderSettings() {
         <div class="switch-row">
           <label class="switch"><input type="checkbox" id="set-formula" ${s.formulaProtect ? "checked" : ""}><span class="switch-track"></span><span class="switch-label">保护公式与图表（pdf2zh 已内置）</span></label>
         </div>
-        <div class="dropzone" data-action="glossary">
-          ${I("upload", 18)}<b>${esc(s.glossary || "上传术语表")}</b>
-          <span>支持 CSV / TXT，译名将优先于模型直译</span>
-        </div>
         <div class="set-foot"><button class="btn btn-primary" data-action="save-settings">保存设置</button></div>
       </section>`,
     prompts: () => `
@@ -3176,17 +3296,28 @@ function renderSettings() {
     appearance: () => `
       <section class="set-card">
         <h3>主题</h3>
-        <p class="set-desc">编辑风格保持纸感，深色模式适合夜间长时间阅读。</p>
+        <p class="set-desc">编辑出版风格保持宣纸温润感，深色模式适合夜间长时间阅读。</p>
         <div class="theme-row">
-          ${[["light", "浅色 · 纸感"], ["dark", "深色 · 夜读"]].map(([v, n]) => `
+          ${[["light", "浅色 · 宣纸"], ["dark", "深色 · 古墨"]].map(([v, n]) => `
             <button class="theme-card ${s.theme === v ? "active" : ""}" data-action="theme" data-id="${v}">
               <span class="theme-peek ${v}"></span><b>${n}</b>
             </button>`).join("")}
         </div>
-        <h3 style="margin-top:28px">强调色</h3>
+        <h3 style="margin-top:28px">传统强调色</h3>
+        <p class="set-desc">深浅主题均已独立调校对比度，切换后自动保存。</p>
         <div class="accent-row">
           ${[["zhu", "朱砂"], ["dai", "黛蓝"], ["zhu2", "竹绿"], ["xuan", "玄墨"]].map(([v, n]) => `
-            <button class="accent-dot ${v} ${s.accent === v ? "active" : ""}" data-action="accent" data-id="${v}" title="${n}"></button>`).join("")}
+            <button class="accent-chip ${s.accent === v ? "active" : ""}" data-action="accent" data-id="${v}" title="${n}">
+              <span class="accent-dot ${v}"></span><span>${n}</span>
+            </button>`).join("")}
+        </div>
+        <h3 style="margin-top:28px">阅读纸面色调</h3>
+        <p class="set-desc">柔和调节 PDF 纸页色温，不影响批注高亮与工具栏。</p>
+        <div class="paper-tone-row">
+          ${PAPER_TONES.map((item) => `
+            <button class="theme-card ${(s.paperTone || "auto") === item.id ? "active" : ""}" data-action="paper-tone" data-id="${item.id}" title="${item.hint}">
+              <span class="paper-tone-peek ${item.id}"></span><b>${item.name}</b>
+            </button>`).join("")}
         </div>
       </section>`,
   }[tab]();
@@ -3454,7 +3585,7 @@ function renamePaperInline(id) {
       input.removeAttribute("aria-busy");
       if (input.isConnected && document.activeElement === input) input.select();
       else finish();
-      toast(esc(error.message || "重命名失败"), "err");
+      toast(error.message || "重命名失败", "err");
     } finally {
       paperRenameSaving.delete(id);
     }
@@ -3476,6 +3607,19 @@ function renamePaperInline(id) {
 
 function importModal() {
   state.pendingFiles = []; // 清空上次会话残留的选择
+  const selectedCat = state.filter.cat || "local";
+  const buildCatOptions = (parent = null, depth = 0, visited = new Set()) => {
+    if (depth > 12) return "";
+    return state.db.categories
+      .filter((c) => (c.parent || null) === parent && !visited.has(c.id))
+      .map((c) => {
+        visited.add(c.id);
+        const prefix = depth ? `${"\u3000".repeat(depth)}└ ` : "";
+        return `<option value="${c.id}" ${selectedCat === c.id ? "selected" : ""}>${prefix}${esc(c.name)}</option>`
+          + buildCatOptions(c.id, depth + 1, visited);
+      })
+      .join("");
+  };
   openModal(`
     <header class="modal-head"><h2>导入文献</h2><button class="icon-btn" data-action="modal-close">${I("x", 17)}</button></header>
     <div class="modal-body">
@@ -3487,7 +3631,7 @@ function importModal() {
       <ul class="picked-list" id="picked-list"></ul>
       <label class="field"><span>导入到分类</span>
         <select id="import-cat">
-          ${state.db.categories.filter((c) => !c.parent).map((c) => `<option value="${c.id}" ${(state.filter.cat || "local") === c.id ? "selected" : ""}>${esc(c.name)}</option>`).join("")}
+          ${buildCatOptions()}
         </select>
       </label>
       <div class="switch-row">
@@ -3859,6 +4003,10 @@ document.addEventListener("click", (e) => {
   if (tagPopEl && !tagPopEl.classList.contains("hidden") && !e.target.closest(".tag-wrap")) {
     tagPopEl.classList.add("hidden");
   }
+  const morePopEl = document.getElementById("reader-more-pop");
+  if (morePopEl && !morePopEl.hidden && !e.target.closest(".reader-more-wrap")) {
+    morePopEl.hidden = true;
+  }
   const t = e.target.closest("[data-action]");
   const varChip = e.target.closest("[data-var]");
   if (varChip) {
@@ -3967,6 +4115,37 @@ document.addEventListener("click", (e) => {
     case "pdf-find-prev": stepPdfFind(-1); break;
     case "pdf-find-next": stepPdfFind(1); break;
     case "pdf-find-close": closePdfFindBar(); break;
+    case "reader-zen": {
+      setReaderZen(!state.reader.zen);
+      break;
+    }
+    case "reader-more": {
+      const pop = document.getElementById("reader-more-pop");
+      if (pop) {
+        pop.hidden = !pop.hidden;
+        if (!pop.hidden) document.getElementById("tag-pop")?.classList.add("hidden");
+      }
+      break;
+    }
+    case "paper-tone": {
+      state.db.settings.paperTone = ["auto", "default", "warm", "ink"].includes(id) ? id : "auto";
+      saveAppearancePreferences();
+      if (state.route.view === "settings") render();
+      break;
+    }
+    case "paper-tone-cycle": {
+      const order = ["auto", "warm", "ink", "default"];
+      const cur = state.db.settings.paperTone || "auto";
+      const next = order[(order.indexOf(cur) + 1) % order.length];
+      state.db.settings.paperTone = next;
+      saveAppearancePreferences();
+      const meta = PAPER_TONES.find((item) => item.id === next) || PAPER_TONES[0];
+      const active = next === "warm" || next === "ink" || (next === "auto" && state.db.settings.theme === "dark");
+      t.classList.toggle("is-on", active);
+      t.title = `纸面色调：${meta.name}（点击切换）`;
+      toast(`纸面色调已切换为「${meta.name}」`);
+      break;
+    }
     case "zoom": {
       zoomStep(Number(id) > 0 ? 1 : -1);
       break;
@@ -4059,7 +4238,7 @@ document.addEventListener("click", (e) => {
           }
           if (state.route.id===paperId && currentAnnotationView()===view) PdfAnnot.add(activePdfPane(),ann);
           toast('已归属当前版本');
-        } catch(error) { t.disabled=false; toast(esc(error.message || '归属失败'),'err'); }
+        } catch(error) { t.disabled=false; toast(error.message || '归属失败','err'); }
       })();
       break;
     }
@@ -4226,6 +4405,8 @@ document.addEventListener("click", (e) => {
     }
 
     case "tag-pop": {
+      const morePop = document.getElementById("reader-more-pop");
+      if (morePop) morePop.hidden = true;
       const pop = document.getElementById("tag-pop");
       if (!pop) break;
       const opening = pop.classList.contains("hidden");
@@ -4256,7 +4437,12 @@ document.addEventListener("click", (e) => {
       if (!p) break;
       p.fav = !p.fav;
       t.classList.toggle("faved", p.fav);
+      t.classList.toggle("is-faved", p.fav);
       t.title = p.fav ? "取消收藏" : "收藏";
+      const lbl = t.classList.contains("reader-more-item") ? t.querySelector("span") : null;
+      if (lbl) lbl.textContent = p.fav ? "取消收藏" : "收藏文献";
+      const morePop = document.getElementById("reader-more-pop");
+      if (morePop && morePop.contains(t)) morePop.hidden = true;
       markSidebarDirty();
       if (LithubAPI.live && p.live) LithubAPI.updatePaper(id, { fav: p.fav }).catch(() => toast("同步失败", "err"));
       break;
@@ -4494,7 +4680,7 @@ document.addEventListener("click", (e) => {
     case "updates-cancel": void AppUpdates.cancelDownload(); break;
     case "updates-install": void AppUpdates.install(); break;
     case "updates-open":
-      AppUpdates.openRelease().then(result => { if (!result.ok) toast(esc(result.error), 'err'); });
+      AppUpdates.openRelease().then(result => { if (!result.ok) toast(result.error, 'err'); });
       break;
     case "updates-details":
       t.closest('.toast')?.remove();
@@ -4663,15 +4849,23 @@ document.addEventListener("click", (e) => {
       render();
       break;
     }
-    case "theme": state.db.settings.theme = id; renderSidebar(); render(); break;
-    case "accent": state.db.settings.accent = id; renderSidebar(); render(); break;
+    case "theme":
+      state.db.settings.theme = id;
+      saveAppearancePreferences();
+      renderSidebar();
+      render();
+      break;
+    case "accent":
+      state.db.settings.accent = id;
+      saveAppearancePreferences();
+      renderSidebar();
+      render();
+      break;
     case "toggle-theme":
       state.db.settings.theme = state.db.settings.theme === "dark" ? "light" : "dark";
-      document.documentElement.dataset.theme = state.db.settings.theme;
+      saveAppearancePreferences();
       if (state.route.view === "settings") render(); else { const b = $('[data-action="toggle-theme"]'); if (b) b.innerHTML = I(state.db.settings.theme === "dark" ? "sun" : "moon", 17); }
       break;
-
-    case "glossary": toast("术语表上传为演示交互"); break;
   }
 });
 
@@ -4709,7 +4903,7 @@ document.addEventListener("change", (e) => {
     e.target.value = '';
   }
   if (e.target.id === "set-update-auto") {
-    void AppUpdates.setAutoCheck(e.target.checked).catch(error => toast(esc(error.message), 'err'));
+    void AppUpdates.setAutoCheck(e.target.checked).catch(error => toast(error.message, 'err'));
   }
   if (e.target.id === "sort-sel") { state.sort = e.target.value; render(); }
   if (e.target.id === "zoom-sel") {
@@ -4827,7 +5021,7 @@ function makeAnnotationPanelResizable(panel) {
   const bar = $(".reader-bar");
   let drag = null;
   const align = () => {
-    if (bar?.isConnected) document.body.style.setProperty("--annot-top", `${bar.getBoundingClientRect().bottom}px`);
+    if ($("#annot-panel")) document.body.style.setProperty("--annot-top", `${readerContentTop()}px`);
   };
   const stop = () => {
     const current = drag;
@@ -5319,7 +5513,7 @@ function openMarkControls(pane, ann, paperId) {
       status.textContent='已保存';
     } catch (error) {
       status.textContent='保存失败';
-      toast(esc(error.message || '修改颜色失败'),'err');
+      toast(error.message || '修改颜色失败','err');
     } finally {
       if (annotationSaves.get(key)===operation) annotationSaves.delete(key);
       pop.querySelectorAll('[data-mark-color]').forEach(el=>el.disabled=false);
@@ -5692,7 +5886,7 @@ async function saveAnnotationComment(pane, annId, options = {}) {
     return savedCurrent ? ann : null;
   } catch (err) {
     if (status) status.textContent = "保存失败，草稿已保留";
-    if (!options.silent) toast("保存失败：" + esc(err.message), "err");
+    if (!options.silent) toast("保存失败：" + err.message, "err");
   } finally {
     if (annotationSaves.get(key) === operation) annotationSaves.delete(key);
   }
@@ -5725,7 +5919,7 @@ async function deleteAnnotationById(pane, paper, annId) {
     }
     showAnnotationUndo(paper.id, annId);
   } catch (err) {
-    toast("删除失败：" + esc(err.message), "err");
+    toast("删除失败：" + err.message, "err");
   } finally {
     annotationDeleting.delete(key);
   }
@@ -5759,7 +5953,7 @@ function showAnnotationUndo(paperId, annId) {
     } catch (error) {
       button.disabled=false;
       setTimeout(()=>el.remove(),8000);
-      toast(esc(error.message || '撤销失败'),'err');
+      toast(error.message || '撤销失败','err');
     }
   });
 }
@@ -5957,10 +6151,24 @@ document.addEventListener("keydown", (e) => {
     if (findBar && !findBar.hidden) { closePdfFindBar(); return; }
     const tocPanel = $("#pdf-toc-panel");
     if (tocPanel && !tocPanel.hidden) { togglePdfToc(false); return; }
+    if (state.route.view === "reader" && state.reader.zen
+        && !$("#annot-pop") && !$(".modal") && !e.target.closest('input,textarea,select,[contenteditable],#note-panel,.muya-ui')) {
+      setReaderZen(false);
+      return;
+    }
     closeAnnotationEditor();
     closeModal();
     document.getElementById("tag-pop")?.classList.add("hidden");
+    const morePop = document.getElementById("reader-more-pop");
+    if (morePop) morePop.hidden = true;
     $$(".sel-pop, .annot-pop").forEach((el) => el.remove());
+  }
+  // 沉浸阅读快捷键：Alt + Z
+  if (state.route.view === "reader" && e.altKey && !e.ctrlKey && !e.metaKey && (e.key === "z" || e.key === "Z")
+      && !e.target.closest('input,textarea,select,[contenteditable],#note-panel,.muya-ui')) {
+    e.preventDefault();
+    setReaderZen(!state.reader.zen);
+    return;
   }
   // 阅读器内 Ctrl/Cmd + F 打开 PDF 页内查找（不抢占笔记编辑器焦点）
   if (state.route.view === "reader" && (e.ctrlKey || e.metaKey) && !e.altKey && (e.key === "f" || e.key === "F")
@@ -6205,18 +6413,36 @@ async function pollTasks() {
 
   // 侧栏「翻译任务」运行中圆点
   const dot = $(".running-dot");
-  if (dot) dot.hidden = !tasks.some((t) => t.status === "running");
+  if (dot) dot.hidden = !hasRunningTranslation();
+
+  // 任务按创建时间倒序。轮询可能在本次结束后停止，先同步所有文献的最新成功结果。
+  const completed = new Map();
+  for (const task of tasks) {
+    if (task.status === "done" && !completed.has(task.paper_id)) completed.set(task.paper_id, task);
+  }
+  const updated = new Set();
+  for (const paper of state.db.papers) {
+    const task = completed.get(paper.id);
+    if (!paper.live || !task || (paper.translated && paper.translationTaskId === task.id)) continue;
+    const file = `${API_BASE}/api/papers/${paper.id}/file`;
+    const version = encodeURIComponent(task.id);
+    paper.translated = true;
+    paper.translationTaskId = task.id;
+    paper.zhUrl = `${file}?kind=translated&v=${version}`;
+    paper.compareUrl = `${file}?kind=compare&v=${version}`;
+    updated.add(paper.id);
+  }
+  if (updated.size && state.route.view === "library") {
+    const list = $("#list-area");
+    if (list) list.innerHTML = renderListArea();
+  }
 
   // 阅读器：更新进度 / 完成后装载译文
   if (state.route.view === "reader") {
     const p = paperById(state.route.id);
     if (p?.live) {
       const t = tasks.find((x) => x.paper_id === p.id);
-      if (t?.status === "done" && (!p.translated || (t.retranslate && p.translationTaskId !== t.id))) {
-        p.translated = true;
-        p.translationTaskId = t.id;
-        p.zhUrl = `${API_BASE}/api/papers/${p.id}/file?kind=translated&v=${t.id}`;
-        p.compareUrl = `${API_BASE}/api/papers/${p.id}/file?kind=compare&v=${t.id}`;
+      if (updated.has(p.id) && t?.status === "done") {
         toast("翻译完成，已生成中文对照版");
         // 原文文件没有变化；保留现有 PDF 实例、选区和滚动位置。
         if (state.reader.mode === "en") {
